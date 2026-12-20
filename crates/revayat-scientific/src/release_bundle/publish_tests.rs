@@ -278,3 +278,26 @@ fn a_tag_changed_or_deleted_during_upload_cannot_publish_the_draft() {
         );
     }
 }
+
+#[test]
+fn fresh_draft_explains_verification_and_includes_all_signature_pairs() -> Result<()> {
+    let (temp, uploads) = fixture();
+    let mut api = FakeApi::new();
+    api.reads.remove(&format!("releases/tags/{TAG}"));
+    publish_verified(&mut api, temp.path(), TAG, TEST_SHA, uploads)?;
+    let (action, body) = &api.mutations[0];
+    assert_eq!(action, "POST releases");
+    assert_eq!(body["draft"], true);
+    let notes = body["body"].as_str().unwrap();
+    assert!(notes.contains(FINGERPRINT) && notes.contains("self-signed"));
+    let assets = asset_names("2.5");
+    assert_eq!(assets.len(), 11);
+    assert!(assets.iter().any(|s| s == PUBLIC_KEY));
+    for name in archive_names("2.5")
+        .into_iter()
+        .chain(["SHA256SUMS".into()])
+    {
+        assert!(assets.contains(&name) && assets.contains(&format!("{name}.asc")));
+    }
+    Ok(())
+}

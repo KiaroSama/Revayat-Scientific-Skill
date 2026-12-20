@@ -372,3 +372,39 @@ pub(super) fn run() -> Result<i32> {
     );
     crate::runtime::with_cleanup(result, cleanup)
 }
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn scanner_errors_withhold_nested_diagnostics() {
+        let result = private::<()>("history", Err(anyhow::anyhow!("private sentinel")));
+        let error = result.unwrap_err();
+        for message in [
+            error.to_string(),
+            format!("{error:#}"),
+            format!("{error:?}"),
+            format!("{error:#?}"),
+        ] {
+            assert!(message.contains("history"));
+            assert!(!message.contains("sentinel"));
+        }
+    }
+
+    #[test]
+    fn scan_receipt_must_be_a_bounded_plain_file() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("receipt");
+        fs::write(&path, b"abc")?;
+        assert_eq!(read_bounded(&path, 3)?, b"abc");
+        assert!(read_bounded(&path, 2).is_err());
+        assert!(read_bounded(temp.path(), 65536).is_err());
+        #[cfg(unix)]
+        {
+            fs::hard_link(&path, temp.path().join("alias"))?;
+            assert!(read_bounded(&path, 3).is_err());
+        }
+        Ok(())
+    }
+}

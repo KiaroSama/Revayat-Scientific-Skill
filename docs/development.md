@@ -80,12 +80,19 @@ the Linux/Windows build matrix, execution reports and final statuses.
 
 The supplied base SHA scopes identity and dependency checks. LLVM profiles from
 Linux portable, scientific, native security, quality and reconciliation jobs
-are merged before counting production functions. Each function contributes
-once even if multiple jobs called it. The aggregate job publishes the measured
+are merged before counting functions in production source paths. LLVM reads
+both the test harnesses and all ten program binaries, including the helpers
+launched as child processes. A function called by several jobs counts once.
+The aggregate job publishes the measured
 function percentage as the `coverage` status and saves the exact numerator and
 denominator in `linux-function-coverage`. Coverage must exceed 85%. This number
 does not measure Windows-only functions. The separate behavior inventories
 continue to require all platform reports.
+
+The Linux signing regression uses the public `SHA256SUMS` and detached
+signature from [v2.2.3](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/tag/v2.2.3).
+It imports only the repository public key into a disposable keyring and
+checks that changing one byte invalidates the signature.
 
 The two instrumented Linux jobs build a second, plain pair of container
 helpers under `target/debug/isolation/debug`. LLVM's profiling runtime adds

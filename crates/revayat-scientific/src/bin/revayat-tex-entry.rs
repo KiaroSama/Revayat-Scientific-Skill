@@ -17,7 +17,15 @@ const OUTPUT_NAMES: &[&str] = &[
 ];
 
 fn read_output(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Error>> {
-    use std::io::{Read, Seek, SeekFrom, Write};
+    read_output_at(Path::new("/output"), args, &mut io::stdout().lock())
+}
+
+fn read_output_at(
+    root: &Path,
+    args: &[std::ffi::OsString],
+    output: &mut impl io::Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Seek, SeekFrom};
     if args.len() != 3 {
         return Err("output name, offset and length required".into());
     }
@@ -27,7 +35,7 @@ fn read_output(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Er
     }
     let offset: u64 = args[1].to_str().ok_or("invalid output offset")?.parse()?;
     let count: u64 = args[2].to_str().ok_or("invalid output length")?.parse()?;
-    let path = Path::new("/output").join(name);
+    let path = root.join(name);
     let metadata = fs::symlink_metadata(&path)?;
     if !metadata.file_type().is_file()
         || path.canonicalize()? != path
@@ -72,7 +80,7 @@ fn read_output(args: &[std::ffi::OsString]) -> Result<(), Box<dyn std::error::Er
             },
         ]);
     }
-    io::stdout().lock().write_all(&encoded)?;
+    output.write_all(&encoded)?;
     Ok(())
 }
 
@@ -114,27 +122,40 @@ fn output_manifest(names: &[std::ffi::OsString]) -> Result<(), Box<dyn std::erro
             .arg(&path)
             .stdin(Stdio::null())
             .output()?;
-        let digest_text = std::str::from_utf8(&digest.stdout)?;
-        let sha256 = digest_text
-            .split_whitespace()
-            .next()
-            .ok_or("missing output digest")?;
-        if !digest.status.success()
-            || sha256.len() != 64
-            || !sha256
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err("invalid output digest".into());
-        }
-        files.push(format!(
-            "{{\"name\":\"{name}\",\"size\":{},\"sha256\":\"{sha256}\"}}",
-            metadata.len()
-        ));
+        files.push(manifest_entry(
+            name,
+            metadata.len(),
+            digest.status.success(),
+            &digest.stdout,
+        )?);
     }
     println!("[{}]", files.join(","));
     Ok(())
 }
+
+fn manifest_entry(
+    name: &str,
+    size: u64,
+    success: bool,
+    digest: &[u8],
+) -> Result<String, Box<dyn std::error::Error>> {
+    let sha256 = std::str::from_utf8(digest)?
+        .split_whitespace()
+        .next()
+        .ok_or("missing output digest")?;
+    if !success
+        || sha256.len() != 64
+        || !sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("invalid output digest".into());
+    }
+    Ok(format!(
+        "{{\"name\":\"{name}\",\"size\":{size},\"sha256\":\"{sha256}\"}}",
+    ))
+}
+
 fn directories(source: &Path, target: &Path) -> io::Result<()> {
     for entry in fs::read_dir(source)? {
         let path = entry?.path();
@@ -252,5 +273,97 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("revayat-tex-entry: {error}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn bounded_output_reads_supported_names_and_encodes_exact_ranges()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        fs::write(root.join("probe.txt"), b"abcdef")?;
+        let mut output = Vec::new();
+        for (offset, length, encoded) in [
+            ("1", "3", b"YmNk"),
+            ("0", "2", b"YWI="),
+            ("5", "1", b"Zg=="),
+        ] {
+            output.clear();
+            read_output_at(
+                &root,
+                &["probe.txt", offset, length].map(OsString::from),
+                &mut output,
+            )?;
+            assert_eq!(output.as_slice(), encoded);
+        }
+        for args in [
+            ["notes.txt", "0", "1"],
+            ["probe.txt", "0", "0"],
+            ["probe.txt", "0", "1048577"],
+            ["probe.txt", "18446744073709551615", "1"],
+            ["probe.txt", "6", "1"],
+            ["probe.txt", "x", "1"],
+            ["probe.txt", "0", "x"],
+        ] {
+            output.clear();
+            assert!(read_output_at(&root, &args.map(OsString::from), &mut output).is_err());
+            assert!(output.is_empty());
+        }
+        assert!(read_output_at(&root, &[], &mut output).is_err());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bounded_output_rejects_an_unexpected_hard_link() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().canonicalize()?;
+        fs::write(root.join("copy.txt"), b"sample")?;
+        fs::hard_link(root.join("copy.txt"), root.join("probe.txt"))?;
+        let mut output = Vec::new();
+        let args = ["probe.txt", "0", "1"].map(OsString::from);
+        let error = read_output_at(&root, &args, &mut output).unwrap_err();
+        assert_eq!(error.to_string(), "linked output artifact refused");
+        assert!(output.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn output_inventory_checks_names_and_reports_a_fixed_digest_record()
+    -> Result<(), Box<dyn std::error::Error>> {
+        const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let digest = format!("{SHA}  probe.txt\n");
+        let entry = manifest_entry("probe.txt", 3, true, digest.as_bytes())?;
+        assert_eq!(
+            entry,
+            format!(r#"{{"name":"probe.txt","size":3,"sha256":"{SHA}"}}"#)
+        );
+        assert!(manifest_entry("probe.txt", 3, false, digest.as_bytes()).is_err());
+        let uppercase = SHA.to_ascii_uppercase();
+        for bytes in [b"".as_slice(), b"abc", uppercase.as_bytes(), b"\xff"] {
+            assert!(manifest_entry("probe.txt", 3, true, bytes).is_err());
+        }
+        assert!(output_manifest(&[OsString::from("notes.txt")]).is_err());
+        assert!(output_manifest(&vec![OsString::from("probe.txt"); 513]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn mirrors_directory_shapes_without_copying_files() -> io::Result<()> {
+        let work = tempfile::tempdir()?;
+        let source = work.path().join("input");
+        let target = work.path().join("output");
+        fs::create_dir_all(source.join("sections/figures"))?;
+        fs::write(source.join("sections/intro.tex"), b"sample")?;
+        fs::create_dir(&target)?;
+        directories(&source, &target)?;
+        assert!(target.join("sections/figures").is_dir());
+        assert!(!target.join("sections/intro.tex").exists());
+        Ok(())
     }
 }

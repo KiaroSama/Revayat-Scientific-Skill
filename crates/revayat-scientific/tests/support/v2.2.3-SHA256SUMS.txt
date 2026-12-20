@@ -1,0 +1,4 @@
+9a98658713fe8d11fd918179de15fb8e6bcfa390ed06c945033a4e812498ed1f  revayat-scientific-v2.2.3-aarch64-pc-windows-msvc.zip
+a2710b956a7d863f93c38dd5d3bd27b4e58413cafecdc212afd9aa9bc29c6ca0  revayat-scientific-v2.2.3-aarch64-unknown-linux-gnu.zip
+d10818076c631a28065df6b292df8201518e39304b288df25c37ccba4c87e596  revayat-scientific-v2.2.3-x86_64-pc-windows-msvc.zip
+c8e90bc58795798a6a51d1cec07eb03080db82f2b48b817b2eb7e427170eecd4  revayat-scientific-v2.2.3-x86_64-unknown-linux-gnu.zip

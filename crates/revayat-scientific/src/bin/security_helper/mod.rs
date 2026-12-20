@@ -1,5 +1,5 @@
 //! Trusted Linux preflight. No reviewed target runs before these observations.
-use super::{Probe, exact_limit, number, options, tmp_size};
+use super::{Probe, cpu_limit, exact_limit, number, options, tmp_size};
 use std::{
     collections::BTreeSet,
     env, fs,
@@ -224,19 +224,12 @@ pub fn preflight_then_worker() -> io::Result<()> {
         "helper PID limit not effective",
     )?;
     let cpu = fs::read_to_string("/sys/fs/cgroup/cpu.max")?;
-    let fields = cpu.split_whitespace().collect::<Vec<_>>();
-    let quota = fields
-        .first()
-        .ok_or_else(|| io::Error::other("helper CPU quota missing"))?
-        .parse::<u64>()
-        .map_err(io::Error::other)?;
-    let period = fields
-        .get(1)
-        .ok_or_else(|| io::Error::other("helper CPU period missing"))?
-        .parse::<u64>()
-        .map_err(io::Error::other)?;
     probe.require(
-        period > 0 && period.checked_mul(2) == Some(quota),
+        cpu_limit(
+            &cpu,
+            "helper CPU quota missing",
+            "helper CPU period missing",
+        )?,
         "helper CPU quota not effective",
     )?;
     let limits = fs::read_to_string("/proc/self/limits")?;

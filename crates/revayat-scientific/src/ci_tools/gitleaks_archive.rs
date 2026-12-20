@@ -94,3 +94,64 @@ pub(super) fn executable(bytes: &[u8]) -> Result<Vec<u8>> {
     }
     found.ok_or_else(|| anyhow::anyhow!("verified archive omitted Gitleaks executable"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write;
+
+    fn member(name: &[u8], kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut record = vec![0; 512 + body.len().div_ceil(512) * 512];
+        record[..name.len()].copy_from_slice(name);
+        record[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
+        record[148..156].fill(b' ');
+        record[156] = kind;
+        record[257..262].copy_from_slice(b"ustar");
+        let sum: usize = record[..512].iter().map(|b| usize::from(*b)).sum();
+        record[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        record[512..512 + body.len()].copy_from_slice(body);
+        record
+    }
+
+    fn unpack(tar: &[u8]) -> Result<Vec<u8>> {
+        let mut gz = GzEncoder::new(Vec::new(), Compression::fast());
+        gz.write_all(tar)?;
+        executable(&gz.finish()?)
+    }
+
+    #[test]
+    fn pinned_scanner_requires_one_regular_elf_at_archive_root() -> Result<()> {
+        let elf = b"\x7fELFscanner";
+        let binary = member(b"gitleaks", b'0', elf);
+        let readme = member(b"README", 0, &[1; 513]);
+        let end = [0; 1024];
+        assert_eq!(unpack(&[&readme[..], &binary, &end].concat())?, elf);
+        for bad in [
+            readme,
+            binary.repeat(2),
+            member(b"dir/gitleaks", 0, elf),
+            member(b"gitleaks", b'2', elf),
+            member(b"gitleaks", 0, b"text"),
+        ] {
+            assert!(unpack(&[&bad[..], &end].concat()).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn corrupted_or_incomplete_tar_is_rejected() {
+        let mut entry = member(b"gitleaks", 0, b"\x7fELF");
+        assert!(unpack(&entry[..513]).is_err());
+        entry.extend([0; 512]);
+        assert!(unpack(&entry).is_err());
+        entry.extend([0; 512]);
+        entry.push(1);
+        assert!(unpack(&entry).is_err());
+        entry.pop();
+        entry[100] ^= 1;
+        assert!(unpack(&entry).is_err());
+        assert!(octal(b" 08\0").is_err());
+        assert!(octal(b"\0 ").is_err());
+    }
+}

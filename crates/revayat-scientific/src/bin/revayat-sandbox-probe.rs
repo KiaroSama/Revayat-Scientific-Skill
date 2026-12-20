@@ -72,6 +72,21 @@ fn tmp_size(options: &[&str]) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("temporary size overflow"))
 }
 
+fn cpu_limit(cpu: &str, quota_missing: &str, period_missing: &str) -> io::Result<bool> {
+    let mut fields = cpu.split_whitespace();
+    let quota = fields
+        .next()
+        .ok_or_else(|| io::Error::other(quota_missing.to_owned()))?
+        .parse::<u64>()
+        .map_err(io::Error::other)?;
+    let period = fields
+        .next()
+        .ok_or_else(|| io::Error::other(period_missing.to_owned()))?
+        .parse::<u64>()
+        .map_err(io::Error::other)?;
+    Ok(period > 0 && period.checked_mul(2) == Some(quota))
+}
+
 #[cfg(target_os = "linux")]
 fn output_allocation_limits() -> io::Result<bool> {
     use std::os::fd::AsRawFd;
@@ -238,19 +253,8 @@ fn run() -> io::Result<()> {
         "PID limit not effective",
     )?;
     let cpu = fs::read_to_string("/sys/fs/cgroup/cpu.max")?;
-    let fields = cpu.split_whitespace().collect::<Vec<_>>();
-    let quota = fields
-        .first()
-        .ok_or_else(|| io::Error::other("CPU quota missing"))?
-        .parse::<u64>()
-        .map_err(io::Error::other)?;
-    let period = fields
-        .get(1)
-        .ok_or_else(|| io::Error::other("CPU period missing"))?
-        .parse::<u64>()
-        .map_err(io::Error::other)?;
     probe.require(
-        period > 0 && period.checked_mul(2) == Some(quota),
+        cpu_limit(&cpu, "CPU quota missing", "CPU period missing")?,
         "CPU quota not effective",
     )?;
     let limits = fs::read_to_string("/proc/self/limits")?;
@@ -352,5 +356,74 @@ fn main() {
     if let Err(error) = outcome {
         println!("sandbox enforcement failed: {error}");
         std::process::exit(2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reports_the_first_failed_check_without_advancing_the_inventory() -> io::Result<()> {
+        let mut probe = Probe { checks: 0 };
+        probe.require(true, "input is readable")?;
+        let err = probe.require(false, "output is unavailable").unwrap_err();
+        assert_eq!(err.to_string(), "probe-control-02: output is unavailable");
+        assert_eq!(probe.checks, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_finite_limits_and_refuses_unavailable_or_unbounded_values() -> io::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("limit");
+        let path = path.to_str().expect("test limit path should be UTF-8");
+        assert_eq!(number(path).unwrap_err().kind(), io::ErrorKind::NotFound);
+        fs::write(path, "  64\n")?;
+        assert_eq!(number(path)?, 64);
+        fs::write(path, "max\n")?;
+        assert!(
+            number(path)
+                .unwrap_err()
+                .to_string()
+                .contains("finite enforced limit")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn selects_exact_mount_and_requires_an_explicit_bounded_size() -> io::Result<()> {
+        let mounts = "tmpfs /scratch-old tmpfs ro,size=1k 0 0\n\
+                      tmpfs /scratch tmpfs rw,noexec,nosuid,nodev,size=128m 0 0\n";
+        let flags = options(mounts, "/scratch")?;
+        assert_eq!(flags, ["rw", "noexec", "nosuid", "nodev", "size=128m"]);
+        assert_eq!(tmp_size(&flags)?, 134_217_728);
+        assert_eq!(tmp_size(&["size=256k"])?, 262_144);
+        assert_eq!(tmp_size(&["size=1g"])?, 1_073_741_824);
+        assert_eq!(tmp_size(&["size=64"])?, 64);
+        assert!(options(mounts, "/absent").is_err());
+        for invalid in ["rw", "size=", "size=12xb", "size=18446744073709551615g"] {
+            assert!(tmp_size(&[invalid]).is_err(), "{invalid}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn requires_both_process_limits_and_exact_cpu_ratio() -> io::Result<()> {
+        let limits = "Max file size     64         64         bytes\n\
+                      Max open files    128        256        files\n";
+        assert!(exact_limit(limits, "Max file size", 64)?);
+        assert!(!exact_limit(limits, "Max open files", 128)?);
+        assert!(exact_limit(limits, "Max processes", 64).is_err());
+        assert!(cpu_limit(
+            "200000\t100000\n",
+            "quota missing",
+            "period missing"
+        )?);
+        for invalid in ["0 0", "200001 100000", "1 18446744073709551615"] {
+            assert!(!cpu_limit(invalid, "quota missing", "period missing")?);
+        }
+        assert!(cpu_limit("max 100000", "quota missing", "period missing").is_err());
+        Ok(())
     }
 }

@@ -196,7 +196,22 @@ pub(super) fn run() -> Result<i32> {
     let objects: BTreeSet<PathBuf> = artifacts
         .into_iter()
         .map(|artifact| artifact.executable)
-        .chain(["revayat-scientific", "revayat-process-owner"].map(|name| programs.join(name)))
+        // Bin test harnesses have different entry points from the programs launched by tests.
+        .chain(
+            [
+                "revayat-scientific",
+                "revayat-process-owner",
+                "revayat-test-tool",
+                "revayat-test-runner",
+                "license-notices",
+                "revayat-gitleaks-git",
+                "revayat-quota-worker",
+                "revayat-tex-entry",
+                "revayat-sandbox-probe",
+                "revayat-security-worker",
+            ]
+            .map(|name| programs.join(name)),
+        )
         .collect();
     let mut args: Vec<OsString> = vec![
         "export".into(),

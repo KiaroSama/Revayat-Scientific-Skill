@@ -626,3 +626,109 @@ fn prepare_module(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinned_sources_and_resources_are_verified_before_compilation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let out = temp.path().join("build");
+        directory(&out)?;
+        assert!(directory(&out).is_err());
+        let mut inputs = Inputs::new();
+        let root = source::owned_directory().canonicalize()?;
+        rust_inputs(
+            &mut inputs,
+            &root,
+            &out,
+            source::DEFAULT_HOST,
+            false,
+            "pub const FIXED_ROLE_INPUT: bool = false;\n",
+        )?;
+        let path = resource(&mut inputs, &out, 1033, 1, b"<assembly/>")?;
+        inputs.verify()?;
+        inputs.close(None)?;
+        assert_eq!(
+            fs::read(path)?,
+            source::resource_bytes(1033, 1, b"<assembly/>")?
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("role.rs"))?.replace("\r\n", "\n"),
+            source::DEFAULT_HOST.replace("\r\n", "\n")
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("main.rs"))?,
+            source::STARTUP_ENTRY.replace("\r\n", "\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_external_runtime_is_rejected_before_fixture_compilation() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let state = temp.path();
+        let tools = RustTools {
+            rustc: state.join("rustc.exe"),
+            linker: state.join("link.exe"),
+            kernel32: state.join("kernel32.lib"),
+            system_root: state.into(),
+        };
+        let dir = state.join("python");
+        directory(&dir)?;
+        let python = dir.join("python.exe");
+        for path in [
+            &tools.rustc,
+            &tools.linker,
+            &tools.kernel32,
+            &python,
+            &dir.join("python311.dll"),
+        ] {
+            fs::write(path, b"invalid image")?;
+        }
+        let spec = tools.command(state);
+        assert_eq!(spec.cwd.as_deref(), Some(state));
+        assert_eq!(spec.env.len(), 5);
+        assert!(prepare(&tools, &python, state, &source::owned_directory()).is_err());
+        assert_eq!(
+            fs::read_dir(state.join("activation-rust-build"))?.count(),
+            0
+        );
+        fs::remove_file(python)?;
+        Ok(())
+    }
+
+    #[test]
+    fn prepared_role_rechecks_retained_bytes_before_image_qualification() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let python = temp.path().join("python.exe");
+        let kind = FixtureKind::Child;
+        let image = temp.path().join(kind.image_name());
+        let mut inputs = Inputs::new();
+        inputs.create(&python, b"source", 64)?;
+        inputs.create(&image, b"image", 64)?;
+        inputs.close(None)?;
+        let seal = || {
+            PreparedFixture::seal(
+                SealInput {
+                    kind,
+                    python: &python,
+                    image: &image,
+                    module: None,
+                    manifest_source: &python,
+                    language: 1033,
+                    payload: b"manifest",
+                },
+                inputs.snapshots.clone(),
+            )
+        };
+        assert!(seal().is_err());
+        fs::write(&image, b"Image")?;
+        let Err(error) = seal() else {
+            anyhow::bail!("modified fixture sealed")
+        };
+        assert!(format!("{error:#}").contains("prepared identity differs"));
+        Ok(())
+    }
+}

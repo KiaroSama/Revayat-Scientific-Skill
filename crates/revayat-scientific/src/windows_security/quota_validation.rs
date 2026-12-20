@@ -155,3 +155,53 @@ pub fn check_validation() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sid_wire_format_preserves_fixed_endianness_and_maximum_text() -> Result<()> {
+        let mixed = Sid::text("S-1-4328719365-16909060")?;
+        assert_eq!(mixed.bytes(), [1, 1, 0, 1, 2, 3, 4, 5, 4, 3, 2, 1]);
+        assert_eq!(mixed.canonical(), "S-1-4328719365-16909060");
+
+        let maximum = format!("S-1-281474976710655{}", "-4294967295".repeat(15));
+        assert_eq!(maximum.len(), 184);
+        let parsed = Sid::text(&maximum)?;
+        let mut fixed = vec![1, 15];
+        fixed.extend([255; 66]);
+        assert_eq!(parsed.bytes(), fixed);
+        assert_eq!(Sid::binary(&fixed)?.canonical(), maximum);
+        assert!(Sid::text(&format!("{maximum}-0")).is_err());
+        fixed.push(255);
+        assert!(Sid::binary(&fixed).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn owner_inventory_and_descendant_wire_bind_the_same_distinct_owners() -> Result<()> {
+        let user = Sid::text("S-1-5-21-1-2-3-1000")?;
+        let package = Sid::text("S-1-15-2-1-2-3-4-5-6-7")?;
+        let extra = Sid::text("S-1-5-21-1-2-3-2000")?;
+        let duplicate = (user.clone(), 8);
+        let assignable = (extra.clone(), 8);
+        let inventory = |groups: &[(Sid, u32)]| {
+            OwnerInventory::new(user.clone(), package.clone(), user.clone(), groups)
+        };
+        let first = inventory(&[assignable.clone(), duplicate.clone()])?;
+        let second = inventory(&[duplicate, assignable])?;
+        let different = inventory(&[(Sid::text("S-1-5-21-1-2-3-2001")?, 8)])?;
+
+        assert_eq!(first.owner_count(), 3);
+        assert_eq!(first.digest(), second.digest());
+        assert_ne!(first.digest(), different.digest());
+        assert_eq!(first.owner_count(), different.owner_count());
+        let record = token_record(&first)?;
+        require_token_record(record.as_bytes(), &second)?;
+        assert!(require_token_record(record.as_bytes(), &different).is_err());
+        assert_eq!(Role::Primary.name(), "primary");
+        assert_eq!(Role::TokenChild.name(), "token-child");
+        Ok(())
+    }
+}

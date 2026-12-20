@@ -158,3 +158,49 @@ pub(super) fn verify(dir: &Path, tag: &str, public: &[u8]) -> Result<()> {
     ensure!(rejected, "release signature accepted a tampered manifest");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_rejects_manifest_drift_before_key_import() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        for path in archive_names("2.5") {
+            fs::write(dir.join(path), b"archive")?;
+        }
+        let files = signed_files(dir, "2.5");
+        assert_eq!(files.len(), 5);
+        assert_eq!(signature_path(&files[4]), dir.join("SHA256SUMS.asc"));
+        fs::write(&files[4], checksum_manifest(dir, "2.5")?)?;
+        fs::write(&files[0], b"Archive")?;
+        let error = verify(dir, "2.5", b"").unwrap_err();
+        assert!(error.to_string().contains("checksums differ"));
+        Ok(())
+    }
+
+    // Public SHA256SUMS and detached signature from the project's v2.2.3 GitHub release.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn published_manifest_verifies_and_a_changed_byte_fails() -> Result<()> {
+        let keyring = Keyring::new()?;
+        keyring.import(include_bytes!(
+            "../../../../signing/release-signing-public-key.asc"
+        ))?;
+        keyring.require_public_fingerprint()?;
+        let manifest = keyring.0.path().join("SHA256SUMS");
+        let signature = signature_path(&manifest);
+        let mut bytes = include_bytes!("../../tests/support/v2.2.3-SHA256SUMS.txt").to_vec();
+        fs::write(&manifest, &bytes)?;
+        fs::write(
+            &signature,
+            include_bytes!("../../tests/support/v2.2.3-SHA256SUMS.asc.txt"),
+        )?;
+        assert!(keyring.verify(&signature, &manifest)?);
+        bytes[0] ^= 1;
+        fs::write(&manifest, bytes)?;
+        assert!(!keyring.verify(&signature, &manifest)?);
+        Ok(())
+    }
+}
