@@ -10,7 +10,15 @@ use std::{fs, path::PathBuf};
 fn worker() -> Result<PathBuf> {
     let executable = std::env::current_exe()?;
     let parent = crate::executable_paths::binary_directory(&executable)?;
-    let path = parent.join("revayat-security-worker");
+    // LLVM sets __LLVM_PROFILE_RT_INIT_ONCE before main. Keep the seven-variable
+    // container boundary exact by using the non-instrumented pair built by CI.
+    let path = if cfg!(all(debug_assertions, target_os = "linux"))
+        && option_env!("REVAYAT_INSTRUMENTED_HOST") == Some("1")
+    {
+        parent.join("isolation/debug/revayat-security-worker")
+    } else {
+        parent.join("revayat-security-worker")
+    };
     for ancestor in path.ancestors() {
         ensure!(
             !is_link(ancestor)?,
@@ -237,6 +245,12 @@ fn verified_cases(records: &[Value]) -> Result<Vec<Value>> {
 pub(super) mod tests {
     use super::*;
     pub(crate) fn worker_summary_never_replaces_complete_unique_case_outcomes() {
+        assert_eq!(
+            super::super::failure_category(
+                "security-worker: security worker environment differs from trusted helper allowlist"
+            ),
+            "control=worker-environment"
+        );
         assert_eq!(
             super::super::failure_category(
                 "sandbox enforcement failed: probe-control-08: PRIVATE_CANARY"

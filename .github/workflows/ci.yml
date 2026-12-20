@@ -137,6 +137,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      REVAYAT_INSTRUMENTED_HOST: '1'
       RUSTFLAGS: '-D warnings -C instrument-coverage'
       LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
       REVAYAT_BROWSER: /usr/bin/google-chrome
@@ -163,6 +164,11 @@ jobs:
         run: sudo apt-get install -y --no-install-recommends poppler-utils texlive-xetex texlive-lang-arabic texlive-latex-extra fonts-dejavu-core fonts-vazirmatn libreoffice-writer tesseract-ocr tesseract-ocr-eng tesseract-ocr-fas
       - name: Build native document tools
         run: cargo build --locked --workspace --all-targets
+      - name: Build isolated helpers without LLVM runtime environment changes
+        env:
+          RUSTFLAGS: '-D warnings'
+          REVAYAT_INSTRUMENTED_HOST: '0'
+        run: cargo build --locked --target-dir target/debug/isolation --bin revayat-security-worker --bin revayat-process-owner
       - name: Select the explicit hosted browser without fallback
         run: target/debug/revayat-scientific check-workflows select-browser
       - name: Verify explicit hosted browser identity and sandboxed readiness

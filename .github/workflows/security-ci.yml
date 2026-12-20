@@ -8,6 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
+      REVAYAT_INSTRUMENTED_HOST: '1'
       RUSTFLAGS: '-D warnings -C instrument-coverage'
       LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
       SCIENTIFIC_REQUIRE_SANDBOX: '1'
@@ -20,6 +21,11 @@ jobs:
           components: llvm-tools-preview
       - name: Build native security owners and probes
         run: cargo build --locked --workspace --all-targets
+      - name: Build isolated helpers without LLVM runtime environment changes
+        env:
+          RUSTFLAGS: '-D warnings'
+          REVAYAT_INSTRUMENTED_HOST: '0'
+        run: cargo build --locked --target-dir target/debug/isolation --bin revayat-security-worker --bin revayat-process-owner
       - name: Build isolated TeX boundary
         run: docker build -f skills/revayat-scientific/assets/Dockerfile.tex -t revayat-scientific-tex:1 .
       - name: Prove production Linux containment and publication contracts

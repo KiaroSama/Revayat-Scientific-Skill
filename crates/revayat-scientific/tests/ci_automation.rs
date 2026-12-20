@@ -488,6 +488,24 @@ fn artifact_preparation_is_opt_in_and_never_substitutes_for_validation() {
         &fs::read_to_string(root().join(".github/workflows/security-ci.yml")).unwrap(),
     )
     .unwrap();
+    for job in [&jobs["scientific"], &security["jobs"]["linux-security"]] {
+        assert_eq!(job["env"]["REVAYAT_INSTRUMENTED_HOST"], "1");
+        let steps = job["steps"].as_array().unwrap();
+        let plain = steps.iter().position(|s| s["run"] ==
+            "cargo build --locked --target-dir target/debug/isolation --bin revayat-security-worker --bin revayat-process-owner"
+        ).unwrap();
+        assert_eq!(steps[plain]["env"]["REVAYAT_INSTRUMENTED_HOST"], "0");
+        assert_eq!(steps[plain]["env"]["RUSTFLAGS"], "-D warnings");
+        let launch = steps
+            .iter()
+            .position(|s| {
+                s["run"].as_str().is_some_and(|cmd| {
+                    cmd.contains(" security-linux") || cmd.contains(" --tier scientific")
+                })
+            })
+            .unwrap();
+        assert!(plain < launch);
+    }
     for job in [
         &jobs["portable"],
         &jobs["scientific"],

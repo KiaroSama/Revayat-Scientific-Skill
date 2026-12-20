@@ -87,6 +87,14 @@ denominator in `linux-function-coverage`. Coverage must exceed 85%. This number
 does not measure Windows-only functions. The separate behavior inventories
 continue to require all platform reports.
 
+The two instrumented Linux jobs build a second, plain pair of container
+helpers under `target/debug/isolation/debug`. LLVM's profiling runtime adds
+`__LLVM_PROFILE_RT_INIT_ONCE` before the application starts. The contained
+worker must see exactly seven approved variables. The host collects coverage,
+while the container runs the normal worker and process owner without LLVM.
+Only the instrumented debug hosts select this fixed location at compile time.
+The worker's environment, identity checks and all 36 case requirements remain intact.
+
 For version 2.5.0 dispatch the signed release workflow with tag `2.5` after CI
 and the push scan pass on main. The release helper checks the latest matching
 runs and the current main SHA before signing. Both Windows payloads require

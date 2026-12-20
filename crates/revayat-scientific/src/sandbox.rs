@@ -49,6 +49,11 @@ fn run_owned(
 /// Fixed probe/control and authored case identities only; never echo child text.
 fn failure_category(text: &str) -> String {
     for line in text.lines() {
+        if line
+            == "security-worker: security worker environment differs from trusted helper allowlist"
+        {
+            return "control=worker-environment".into();
+        }
         if let Some((code, _)) = line
             .strip_prefix("sandbox enforcement failed: probe-control-")
             .and_then(|value| value.split_once(':'))
