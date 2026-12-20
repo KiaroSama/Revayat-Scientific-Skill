@@ -137,7 +137,7 @@ fn checked_identity(root: &Path) -> Result<(String, String, String, String)> {
     Ok((sha, run, attempt, job))
 }
 
-fn binaries(root: &Path, profile: &str, timeout: Duration) -> Result<Vec<Artifact>> {
+pub(crate) fn binaries(root: &Path, profile: &str, timeout: Duration) -> Result<Vec<Artifact>> {
     let mut spec = command(root, "cargo", timeout);
     spec.args = [
         "test",

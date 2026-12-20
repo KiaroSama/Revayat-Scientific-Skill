@@ -248,7 +248,7 @@ fn root_is_manual_only_and_children_are_reusable_only() {
         let source = fs::read_to_string(root().join(&filename)).unwrap();
         c::validate_workflow_contract(root(), &filename, &source).unwrap();
         let expected: &[&str] = if name == "ci" {
-            &["push", "pull_request", "workflow_dispatch"]
+            &["workflow_dispatch"]
         } else {
             &["workflow_call"]
         };

@@ -6,6 +6,10 @@ use lopdf::{Object, Stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::Path};
+
+#[path = "pdf_image_soft_mask.rs"]
+mod soft_mask;
+
 pub fn extract_tables(source: &Path, destination: &Path) -> Result<()> {
     extract_tables_observed(source, destination, |_, _| Ok(()))
 }
@@ -232,7 +236,39 @@ pub fn extract_images_observed(
         {
             pending.push(mask);
         }
-        records.push(json!({"xref":id.0,"width":stream.dict.get(b"Width")?.as_i64()?,"height":stream.dict.get(b"Height")?.as_i64()?,"smask":mask.map(|i|i.0).unwrap_or(0),"mask":hard_mask.map(|i|i.0).unwrap_or(0),"file":name,"original_stream":original,"original_stream_sha256":format!("{:x}",Sha256::digest(&stream.content)),"extracted_sha256":format!("{:x}",Sha256::digest(&bytes)),"pdf_dictionary":format!("{:?}",stream.dict),"extraction":extracted.metadata,"retained_resources":resources.records}));
+        let mut record = json!({"xref":id.0,"width":stream.dict.get(b"Width")?.as_i64()?,"height":stream.dict.get(b"Height")?.as_i64()?,"smask":mask.map(|i|i.0).unwrap_or(0),"mask":hard_mask.map(|i|i.0).unwrap_or(0),"file":name,"original_stream":original,"original_stream_sha256":format!("{:x}",Sha256::digest(&stream.content)),"extracted_sha256":format!("{:x}",Sha256::digest(&bytes)),"pdf_dictionary":format!("{:?}",stream.dict),"extraction":extracted.metadata,"retained_resources":resources.records});
+        if let Some(mask) = mask {
+            let mask_stream = doc.get_object(mask)?.as_stream()?;
+            let preview = if ext == "png" {
+                soft_mask::white_png(&doc, stream, mask_stream, &bytes)
+            } else {
+                Ok(None)
+            };
+            record["soft_mask_preview"] = match preview {
+                Ok(Some(png)) => {
+                    let preview_name = format!("image-{}.white-preview.png", id.0);
+                    let sha256 = format!("{:x}", Sha256::digest(&png));
+                    let mask_sha256 = format!("{:x}", Sha256::digest(&mask_stream.content));
+                    let metadata = json!({
+                        "status": "available",
+                        "file": preview_name,
+                        "sha256": sha256,
+                        "mask_stream_sha256": mask_sha256,
+                        "width": record["width"],
+                        "height": record["height"],
+                        "background_rgb": [255, 255, 255],
+                        "color_conversion": "none beyond the separately extracted RGB representation"
+                    });
+                    outputs.insert(preview_name, png);
+                    metadata
+                }
+                Ok(None) => {
+                    json!({"status":"unavailable","reason":"unsupported image or soft-mask representation"})
+                }
+                Err(error) => json!({"status":"unavailable","reason":error.to_string()}),
+            };
+        }
+        records.push(record);
         outputs.insert(name, bytes);
         outputs.insert(original, stream.content.clone());
         ensure!(

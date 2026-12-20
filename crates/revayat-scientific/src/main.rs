@@ -13,6 +13,9 @@ struct Cli {
     /// Maximum wall time for the command's owned process tree.
     #[arg(long,default_value_t=300,value_parser=clap::value_parser!(u64).range(1..=1800))]
     timeout: u64,
+    /// Allow hardware acceleration for supported operations, or use only the CPU.
+    #[arg(long, value_enum, default_value = "gpu")]
+    compute: revayat::images::ComputeMode,
     #[arg(long, hide = true)]
     worker: bool,
     #[arg(value_parser=["lint","figures","fonts","docx","pdf","pages","crop","term-brief","text-order","build","doctor","render-html","tex-container","run-check","package","install","validate","ci-status","check-workflows","check-commit-identity","check-sha","security-linux","security-windows","source-closure","ledger","migration-check","release-bundle"])]
@@ -129,6 +132,7 @@ fn dispatch(cli: &Cli) -> Result<i32> {
 
 fn run(cli: Cli) -> Result<i32> {
     if cli.worker {
+        revayat::images::set_compute_mode(cli.compute)?;
         return dispatch(&cli);
     }
     let directory = std::env::var_os("REVAYAT_LOG_DIR")
@@ -169,6 +173,12 @@ fn run_owned(cli: &Cli) -> Result<i32> {
             "--worker".to_owned(),
             "--timeout".into(),
             cli.timeout.to_string(),
+            "--compute".into(),
+            match cli.compute {
+                revayat::images::ComputeMode::Cpu => "cpu",
+                revayat::images::ComputeMode::Gpu => "gpu",
+            }
+            .to_owned(),
             cli.command.clone(),
         ])
         .args(cli.arguments.iter().cloned());
@@ -296,12 +306,15 @@ fn parse_cli() -> Cli {
         let argument = &raw[index];
         prefix.push(argument.clone());
         index += 1;
-        if argument == "--timeout" {
+        if argument == "--timeout" || argument == "--compute" {
             if index < raw.len() {
                 prefix.push(raw[index].clone());
                 index += 1;
             }
-        } else if argument == "--worker" || argument.starts_with("--timeout=") {
+        } else if argument == "--worker"
+            || argument.starts_with("--timeout=")
+            || argument.starts_with("--compute=")
+        {
             continue;
         } else if !argument.starts_with('-') {
             break;

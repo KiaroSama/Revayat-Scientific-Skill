@@ -18,6 +18,11 @@ pub const MAX_IMAGE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MAX_REVIEW_BYTES: u64 = 16 * 1024;
 const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff"];
 
+#[path = "images_compute.rs"]
+mod compute;
+pub(crate) use compute::compute_mode;
+pub use compute::{ComputeMode, set_compute_mode};
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DarkReview {
@@ -99,6 +104,7 @@ pub struct Inspection {
 struct Raster {
     source: identity::Fingerprint,
     pixels: image::RgbImage,
+    thumbnail: Option<image::RgbImage>,
     alpha: bool,
     mode: String,
     orientation: Orientation,
@@ -369,14 +375,7 @@ fn load_observed(
     }
     let mut decoded = DynamicImage::from_decoder(decoder)?;
     decoded.apply_orientation(orientation);
-    let rgba = decoded.to_rgba8();
-    let mut pixels = image::RgbImage::new(rgba.width(), rgba.height());
-    for (out, input) in pixels.pixels_mut().zip(rgba.pixels()) {
-        let a = u32::from(input[3]);
-        for c in 0..3 {
-            out[c] = ((u32::from(input[c]) * a + 255 * (255 - a) + 127) / 255) as u8;
-        }
-    }
+    let (pixels, thumbnail) = compute::convert(decoded);
     ensure!(
         before == identity::file_identity(source, Some(MAX_IMAGE_BYTES))?,
         "image changed while decoding"
@@ -384,6 +383,7 @@ fn load_observed(
     Ok(Raster {
         source: before,
         pixels,
+        thumbnail,
         alpha,
         mode,
         orientation,
@@ -447,7 +447,18 @@ mod read_tests {
 }
 
 fn stats(raster: &Raster) -> (f64, f64) {
-    let scaled = image::imageops::thumbnail(&raster.pixels, 256, 256);
+    let local;
+    let scaled = match &raster.thumbnail {
+        Some(thumbnail) => thumbnail,
+        None => {
+            local = image::imageops::thumbnail(
+                &raster.pixels,
+                compute::THUMBNAIL_SIZE,
+                compute::THUMBNAIL_SIZE,
+            );
+            &local
+        }
+    };
     let n = f64::from(scaled.width()) * f64::from(scaled.height());
     let sum: u64 = scaled.as_raw().iter().map(|v| u64::from(*v)).sum();
     let black = scaled

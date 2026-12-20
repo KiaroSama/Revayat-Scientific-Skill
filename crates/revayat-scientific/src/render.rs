@@ -1,6 +1,7 @@
 //! Static HTML printing through native Chromium's intercepted DevTools requests.
 use crate::{
     build::{BuildGuard, MAX_FILE_BYTES, file_hash},
+    images::{ComputeMode, compute_mode},
     publication::{publish_files, validate_destination},
     resource::ResourcePolicy,
     runtime,
@@ -38,11 +39,7 @@ struct Browser {
     owner: Option<crate::windows_security::native::WindowsJob>,
 }
 impl Browser {
-    fn launch(executable: &Path, parent: &Path) -> Result<(Self, u16, String)> {
-        let started = Instant::now();
-        let profile = tempfile::Builder::new()
-            .prefix(".revayat-browser-")
-            .tempdir_in(parent)?;
+    fn command(executable: &Path, profile: &Path, mode: ComputeMode) -> Command {
         let mut command = Command::new(executable);
         command
             .args([
@@ -58,11 +55,26 @@ impl Browser {
                 "--disable-extensions",
                 "--metrics-recording-only",
             ])
-            .arg(format!("--user-data-dir={}", profile.path().display()))
+            .arg(format!("--user-data-dir={}", profile.display()));
+        if mode == ComputeMode::Cpu {
+            command.arg("--disable-gpu");
+        }
+        command
             .arg("about:blank")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        command
+    }
+
+    fn launch(executable: &Path, parent: &Path) -> Result<(Self, u16, String)> {
+        let started = Instant::now();
+        let profile = tempfile::Builder::new()
+            .prefix(".revayat-browser-")
+            .tempdir_in(parent)?;
+        let command = Self::command(executable, profile.path(), compute_mode());
+        #[cfg(windows)]
+        let mut command = command;
         #[cfg(windows)]
         let (child, owner) = crate::windows_security::native::spawn_owned(
             &mut command,
@@ -528,6 +540,19 @@ pub fn cli_render(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn cpu_mode_disables_chromium_hardware_acceleration() {
+        for (mode, expected) in [(ComputeMode::Cpu, true), (ComputeMode::Gpu, false)] {
+            let command = Browser::command(Path::new("chromium"), Path::new("profile"), mode);
+            let args: Vec<_> = command.get_args().collect();
+            assert_eq!(
+                args.contains(&std::ffi::OsStr::new("--disable-gpu")),
+                expected
+            );
+            assert_eq!(args.last(), Some(&std::ffi::OsStr::new("about:blank")));
+        }
+    }
 
     fn launch_fixture() -> (Browser, tempfile::TempDir) {
         let temp = tempfile::tempdir().unwrap();

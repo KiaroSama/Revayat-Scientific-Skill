@@ -1,25 +1,25 @@
 <div align="center">
 
+<a href="docs/brand/Logo.png"><img src="docs/brand/Logo.png" width="240" alt="Revayat Scientific"></a>
+
 # Revayat Scientific — روایت علمی
 
 **Translate scientific sources from any language into accurate Persian with editable sources, preserved document objects and a verified PDF.**
 
-[![GitHub Actions CI workflow on main](https://img.shields.io/badge/CI-GitHub%20Actions-16a34a)](.github/workflows/ci.yml)
-[![GNU General Public License v3.0 or later](https://img.shields.io/badge/license-GPL--3.0--or--later-2563eb)](LICENSE)
-[![Release v2.2.3 standalone Rust packages](https://img.shields.io/badge/release-v2.2.3-ea580c)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/tag/v2.2.3)
-[![Rust debug and release tests; inspect the exact revision's CI evidence](https://img.shields.io/badge/tests-Debug%20%2B%20Release-0d9488)](.github/workflows/ci.yml)
-[![Rust 1.100.0 toolchain measured via rustc](https://img.shields.io/badge/Rust-1.100.0-8b5cf6)](rust-toolchain.toml)
-[![Runs on Linux x64, Linux arm64, Windows x64, and Windows arm64](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%2064--bit-0891b2)](.github/workflows/release.yml)
-[![Prebuilt signed release ZIP and installable .skill archive](https://img.shields.io/badge/install-Prebuilt%20ZIP%20%7C%20.skill-4f46e5)](docs/installation.md)
-[![Signed with pinned GPG key and GitHub build provenance](https://img.shields.io/badge/signing-GPG%20%7C%20Provenance-7c3aed)](.github/workflows/release.yml)
-[![English and Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0284c7)](README.fa.md)
-[![Measured tracked repository tree size](https://img.shields.io/badge/repo%20size-14.6%20MB-ca8a04)](README.md)
-[![Agent Skills specification format](https://img.shields.io/badge/format-Agent%20Skills-15803d)](skills/revayat-scientific/SKILL.md)
-[![Any source language to Persian](https://img.shields.io/badge/languages-Any%20to%20Persian-b45309)](skills/revayat-scientific/references/source-languages.md)
-[![Native Rust DOCX and PDF pipeline](https://img.shields.io/badge/documents-DOCX%20%7C%20PDF-334155)](docs/architecture.md)
-[![Isolated Docker or Podman TeX typesetting](https://img.shields.io/badge/TeX-Docker%20%7C%20Podman-c2410c)](skills/revayat-scientific/references/pdf-output.md)
-[![Claude Code, Codex, Cursor, Antigravity, and Copilot plugin manifests](https://img.shields.io/badge/agents-5%20Ecosystems-0f766e)](docs/installation.md)
-[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a)](#donate)
+[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![Linux function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Scientific-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B%3F%28%40.context%3D%3D%27coverage%27%29%5D.description&label=coverage&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/gitleaks.yml)
+[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Revayat-Scientific-Skill?label=release&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest)
+[![Version tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Scientific-Skill?label=tag&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tags)
+[![License](https://img.shields.io/github/license/KiaroSama/Revayat-Scientific-Skill?label=license&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/LICENSE)
+[![Rust](https://img.shields.io/badge/Rust-1.100.1-8250df?logo=rust&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/rust-toolchain.toml)
+[![Supported platforms](https://img.shields.io/badge/Windows%20%26%20Linux-x64%20%7C%20arm64-0369a1?label=platforms&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![CPU and OpenCL](https://img.shields.io/badge/compute-CPU%20%7C%20OpenCL-14666a?label=compute&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/architecture.md)
+[![Signed packages](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/release.yml?label=signing&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![Repo size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Scientific-Skill?label=size&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tree/main)
+[![Installation](https://img.shields.io/badge/install-plugins%20%7C%20CLI-0550ae?label=install&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/installation.md)
+[![Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0969da?label=docs&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/README.fa.md)
+[![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
 </div>
 
@@ -56,7 +56,7 @@ Native executables and `.skill` archives are produced by the target-specific CI 
 
 Build all binaries with the command above before installing, packaging or using source commands. `cargo run --bin revayat-scientific` alone does not rebuild its platform sibling. A missing, linked or nonregular companion is refused; adjacency and collected bytes are checked, not a signed same-build/version handshake.
 
-Native plugin manifests are included for five agent ecosystems:
+See [host installation](docs/installation.md) for the manifest and skill paths, including Hermes, OpenCode, Gemini, Pi, Kimi, Muse and Devin.
 
 - **Claude Code** (`.claude-plugin/`):
 
@@ -79,6 +79,13 @@ codex plugin add revayat-scientific@revayat-scientific-skill
 The plugin exposes `/translate-paper`, `/revayat-scientific-resume` and `/revayat-scientific-qa`. Invoke `$revayat-scientific` in Codex. A source plugin checkout must first build the executable or use a matching CI artifact.
 
 ## Use
+
+Choose a mode before the command. The default GPU mode uses OpenCL for eligible large images and reports a fallback if no suitable device is available. CPU mode avoids OpenCL and disables Chromium hardware acceleration. Your agent controls the translation model.
+
+```console
+revayat-scientific --compute cpu figures --check figure.png
+revayat-scientific --compute gpu figures --check figure.png
+```
 
 From the repository, prefix commands with `cargo run --locked --release --bin revayat-scientific --`. In an installed skill, use `bin/revayat-scientific` (`bin/revayat-scientific.exe` on Windows).
 
@@ -132,7 +139,7 @@ Mechanical checks do not certify scientific accuracy, every PDF viewer, arbitrar
 
 ## Development
 
-CI runs automatically on every push and pull request, and also supports manual dispatch. Native Rust development is maintained on `main`; the former `rewrite/rust-native` and `rewrite/rust-complete` branches are historical migration references. See [development and migration verification](docs/development.md) for local commands, the required execution matrix and revision-bound hosted evidence.
+Dispatch CI on the pushed revision with the full base SHA. Gitleaks runs automatically on every branch and tag push. The Linux portable job requires measured function coverage above 85%. See [development and verification](docs/development.md).
 
 ```console
 cargo fmt --all -- --check

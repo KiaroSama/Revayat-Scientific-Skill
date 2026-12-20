@@ -108,6 +108,10 @@ fn test_actual_callee_contract_still_rejects_missing_input() {
         assert!(gitleaks["on"].get(trigger).is_some());
     }
     assert_eq!(gitleaks["on"]["schedule"][0]["cron"], "56 4 * * 2");
+    for kind in ["branches", "tags"] {
+        assert_eq!(gitleaks["on"]["push"][kind], serde_json::json!(["**"]));
+    }
+    assert!(gitleaks["jobs"]["gitleaks"].get("if").is_none());
     let steps = gitleaks["jobs"]["gitleaks"]["steps"].as_array().unwrap();
     assert_eq!(steps[0]["if"], "runner.debug == '1'");
     assert_eq!(steps[0]["run"], "/usr/bin/test 1 = 0");

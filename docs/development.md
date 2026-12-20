@@ -68,8 +68,9 @@ missing receipts, scanner errors and inconsistent reports cannot become clean sc
 
 ## Hosted checks
 
-CI runs for pushes, pull requests and manual dispatch. No path filter exempts
-documentation changes from builds. The portable matrix builds every debug target
+Dispatch CI on the exact pushed revision with `gh workflow run ci.yml --ref main -f base_ref=<previous-full-sha>`.
+Confirm the run's head SHA before accepting it. Gitleaks runs independently on all branch and tag pushes, PRs, a weekly schedule and manual dispatch. Branch filtering previously omitted some pushes.
+The portable matrix builds every debug target
 and every release binary on Linux and Windows. It retains separate debug
 and release execution reports and native executable/skill artifacts. Scientific,
 Linux/Windows security, Rust CodeQL, dependency review and quality jobs remain
@@ -77,12 +78,21 @@ required. Report aggregation must refuse missing, failed or contradictory eviden
 The obsolete artifact-only dispatch mode is removed, so manual runs also execute
 the Linux/Windows build matrix, execution reports and final statuses.
 
-For pull requests, execution reports describe the checked-out GitHub merge
-revision, while commit statuses target the PR head revision reported by the
-Actions run. Base selection uses the PR base SHA, the push's previous SHA or
-the explicitly supplied manual base. New-branch pushes resolve their zero base
-against the default branch. Executable arguments use environment variables
-instead of interpolating event text into shell commands.
+The supplied base SHA scopes identity and dependency checks. The Linux debug job
+uses LLVM instrumentation on its portable tests. It publishes the measured
+function percentage as the `coverage` status and saves the exact numerator and
+denominator in `linux-function-coverage`. Coverage must exceed 85%. This number
+does not measure Windows-only functions. The separate behavior inventories
+continue to require all platform reports.
+
+For version 2.5.0 dispatch the signed release workflow with tag `2.5` after CI
+and the push scan pass on main. The release helper checks the latest matching
+runs and the current main SHA before signing. Both Windows payloads require
+timestamped SHA-256 Authenticode signatures. The protected signing environment
+uses the project certificate pinned in `signing/revayat-scientific.cer` and
+tests a one-byte mutation on the disposable worker. Keep signing credentials
+out of the checkout, logs and build artifacts. GPG signatures and provenance
+cover all four downloadable archives.
 
 The historical public census retains 583 IDs; separate inventories retain 37
 upstream cases, 41 standalone security leaves and 14 verifier cases. Changing a

@@ -68,7 +68,7 @@ pub(super) fn verify_checkout(root: &Path, tag: &str) -> Result<()> {
         spec.timeout = Duration::from_secs(10);
         spec.max_output = 4096;
         spec.env_remove
-            .extend(["GH_TOKEN", "RELEASE_GPG_PRIVATE_KEY"].map(Into::into));
+            .extend(["GH_TOKEN", "RELEASE_GPG_PRIVATE_KEY", "REVAYAT_WINDOWS_PFX"].map(Into::into));
         runtime::run(&spec).map_err(|_| anyhow::anyhow!("release source inspection failed"))
     })
 }

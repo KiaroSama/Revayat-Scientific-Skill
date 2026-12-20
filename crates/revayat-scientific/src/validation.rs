@@ -66,8 +66,17 @@ pub fn validate_family_layout(root: &Path) -> Result<()> {
             "README.md#donate"
         };
         ensure!(
-            found.iter().any(|b| &b[1] == "Support donations"
-                && &b[2] == "https://img.shields.io/badge/Support-donations-d04a9a"
+            found[0][2].contains("/ci.yml?")
+                && found[1][2].contains("badge/dynamic/json?")
+                && found[1][2].contains("label=coverage")
+                && found[2][2].contains("/gitleaks.yml?")
+                && found.iter().all(|b| b[2].ends_with("style=flat-square")),
+            "{name}: expected live CI, measured coverage and Gitleaks badges first"
+        );
+        ensure!(
+            found.last().is_some_and(|b| &b[1] == "Support donations"
+                && &b[2]
+                    == "https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square"
                 && &b[3] == donation),
             "{name}: missing canonical donation badge"
         );

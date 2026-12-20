@@ -1,6 +1,6 @@
 {
   "name": "revayat-scientific",
-  "version": "2.2.3",
+  "version": "2.5.0",
   "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
   "author": {
     "name": "Kiaro Sama",
@@ -27,6 +27,8 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Revayat Scientific",
+    "logo": "./docs/brand/Logo.png",
+    "composerIcon": "./docs/brand/Logo.png",
     "shortDescription": "Scientific papers in accurate Persian, ready to print.",
     "developerName": "Kiaro Sama",
     "category": "Productivity",

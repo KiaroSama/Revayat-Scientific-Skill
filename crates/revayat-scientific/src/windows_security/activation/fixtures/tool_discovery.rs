@@ -369,11 +369,10 @@ fn discover(pins: &mut Pins, state: &Path) -> Result<RustTools> {
         })
     })?;
     let sysroot = step(Stage::FixtureRustSysroot, || {
-        pins.path(
-            &rustup
-                .join("toolchains")
-                .join("1.100.0-x86_64-pc-windows-msvc"),
-        )
+        pins.path(&rustup.join("toolchains").join(concat!(
+            env!("CARGO_PKG_RUST_VERSION"),
+            "-x86_64-pc-windows-msvc"
+        )))
     })?;
     let bin = step(Stage::FixtureRustBin, || pins.path(&sysroot.join("bin")))?;
     let rustc = step(Stage::FixtureRustc, || pins.file(&bin.join("rustc.exe")))?;
@@ -388,7 +387,8 @@ fn discover(pins: &mut Pins, state: &Path) -> Result<RustTools> {
             &[&vc],
         )?;
         ensure!(
-            text.lines().any(|line| line == "release: 1.100.0")
+            text.lines()
+                .any(|line| line == concat!("release: ", env!("CARGO_PKG_RUST_VERSION")))
                 && text
                     .lines()
                     .any(|line| line == "host: x86_64-pc-windows-msvc"),

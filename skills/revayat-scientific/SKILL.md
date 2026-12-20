@@ -3,7 +3,7 @@ name: revayat-scientific
 description: Translate scientific papers, theses, scholarly books and technical documentation from any source language into accurate Persian, with source-language review and natural scholarly register. Preserve claims, equations, citations, page dimensions and image fidelity; deliver editable sources and a verified PDF. Use for scientific Persian translation or review (فارسی).
 license: GPL-3.0-or-later
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, Task, Agent, AskUserQuestion
-metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.2.3","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
+metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.5.0","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
 ---
 
 # Revayat Scientific — scientific documents into Persian
@@ -42,6 +42,21 @@ Do not claim unavailable or unrun checks passed. Follow the user's execution
 restrictions; this rewrite's agent-run builds/tests/native validation are hosted-only.
 
 ---
+
+## Choose the compute mode
+
+Put `--compute cpu` or `--compute gpu` before the stage. Use the same option for
+every process in a batch. For example, `revayat-scientific --compute cpu figures
+--check figure.png` skips OpenCL. CPU mode disables Chromium hardware acceleration.
+The default GPU mode uses OpenCL on eligible large images and reports CPU fallback.
+Do not infer model placement or acceleration from the option alone.
+
+When `pdf images` reports a `soft_mask_preview`, inspect the white-backed PNG
+next to the original image and mask. Keep both source streams and the extraction
+record. Use the reviewed composite for white pages only. List the visible figure
+once in the manifest. A grayscale opacity plane is not a second illustration.
+Mark verbatim author bylines and bibliographic entries as source identity and
+give Latin names and number clusters explicit LTR direction in HTML.
 
 ## Invariants
 

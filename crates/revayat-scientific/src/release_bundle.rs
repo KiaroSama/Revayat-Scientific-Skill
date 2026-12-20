@@ -5,12 +5,17 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[path = "release_bundle/brand.rs"]
+mod brand;
+mod gate;
 #[path = "release_bundle/publish.rs"]
 mod publish;
 #[path = "release_bundle/signing.rs"]
 mod signing;
 #[path = "release_bundle/source.rs"]
 mod source;
+#[cfg(windows)]
+mod windows;
 
 pub const REQUIRED_TARGETS: [&str; 4] = [
     "x86_64-pc-windows-msvc",
@@ -28,6 +33,10 @@ struct Options {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Require the current main commit and successful CI and push scan.
+    Check,
+    /// Sign the two Windows payloads in the protected release environment.
+    Authenticode,
     Stage {
         #[arg(long)]
         target: Option<String>,
@@ -119,12 +128,15 @@ fn stage(target: Option<String>, tag: String, output_dir: &Path) -> Result<()> {
     let supported = REQUIRED_TARGETS.contains(&target.as_str());
     ensure!(supported, "unsupported release target");
     let root = crate::distribution::repository_root()?;
-    let name = if target.contains("windows") {
-        "revayat-scientific.exe"
+    let windows = target.contains("windows");
+    let (name, companion) = if windows {
+        ("revayat-scientific.exe", "revayat-quota-worker.exe")
     } else {
-        "revayat-scientific"
+        ("revayat-scientific", "revayat-process-owner")
     };
     let binary = root.join("target").join(&target).join("release").join(name);
+    brand::verify(&binary, windows)?;
+    brand::verify(&binary.with_file_name(companion), windows)?;
     crate::distribution::package_for_target(
         &root.join("skills/revayat-scientific"),
         &root,
@@ -139,12 +151,18 @@ pub fn cli(args: &[String]) -> Result<i32> {
         std::iter::once("release-bundle".to_owned()).chain(args.iter().cloned()),
     )?;
     let tag = match &options.command {
+        Command::Check | Command::Authenticode => checked_tag(None)?,
         Command::Stage { tag, .. } | Command::Sign { tag, .. } | Command::Publish { tag, .. } => {
             checked_tag(tag.clone())?
         }
     };
     source::verify_checkout(&crate::distribution::repository_root()?, &tag)?;
     match options.command {
+        Command::Check => gate::check()?,
+        #[cfg(windows)]
+        Command::Authenticode => windows::sign()?,
+        #[cfg(not(windows))]
+        Command::Authenticode => anyhow::bail!("Authenticode signing requires Windows"),
         Command::Stage {
             target, output_dir, ..
         } => stage(target, tag, &output_dir)?,

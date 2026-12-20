@@ -96,6 +96,53 @@ fn native_jpeg_stays_byte_identical_and_checks_encoded_dimensions() {
 }
 
 #[test]
+fn simple_soft_mask_adds_a_white_preview_and_preserves_both_streams() {
+    let f = Fixture::new();
+    let mut document = Document::with_version("1.7");
+    let mut alpha = vec![255; 16];
+    alpha[0] = 0;
+    alpha[1] = 128;
+    let mask = document.add_object(image(
+        Object::Name(b"DeviceGray".to_vec()),
+        8,
+        alpha.clone(),
+    ));
+    let rgb = [20, 40, 60].repeat(16);
+    let mut base = image(Object::Name(b"DeviceRGB".to_vec()), 8, rgb.clone());
+    base.dict.set("SMask", mask);
+    let id = document.add_object(base);
+    f.save(wrap(document, &[id], None));
+    let original = fs::read(&f.source).unwrap();
+    let directory = f.temp.path().join("images");
+    content::extract_images(&f.source, &directory).unwrap();
+
+    let inventory = assert_source_record(&f, &directory, id, &rgb);
+    assert_source_record(&f, &directory, mask, &alpha);
+    let base = record(&inventory, id);
+    let mask_item = record(&inventory, mask);
+    let preview = &base["soft_mask_preview"];
+    assert_eq!(preview["status"], "available");
+    assert_eq!(preview["file"], format!("image-{}.white-preview.png", id.0));
+    assert_eq!(preview["mask_stream_sha256"], hash(&alpha));
+    assert_eq!(
+        (preview["width"].as_u64(), preview["height"].as_u64()),
+        (Some(8), Some(2))
+    );
+    let preview_bytes = fs::read(directory.join(preview["file"].as_str().unwrap())).unwrap();
+    assert_eq!(preview["sha256"], hash(&preview_bytes));
+    let preview_image = image::load_from_memory(&preview_bytes).unwrap().into_rgb8();
+    assert_eq!(preview_image.dimensions(), (8, 2));
+    assert_eq!(preview_image.get_pixel(0, 0).0, [255, 255, 255]);
+    assert_eq!(preview_image.get_pixel(1, 0).0, [137, 147, 157]);
+    assert_eq!(preview_image.get_pixel(2, 0).0, [20, 40, 60]);
+    let open =
+        |record: &Value| image::open(directory.join(record["file"].as_str().unwrap())).unwrap();
+    assert_eq!(open(base).into_rgb8().into_raw(), rgb);
+    assert_eq!(open(mask_item).into_luma8().into_raw(), alpha);
+    assert_eq!(fs::read(&f.source).unwrap(), original);
+}
+
+#[test]
 fn oversized_masks_are_rejected_before_any_codec_or_destination_write() {
     let f = Fixture::new();
     let mut document = Document::with_version("1.7");

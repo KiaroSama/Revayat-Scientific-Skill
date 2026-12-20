@@ -51,6 +51,43 @@ Existing destinations are refused without `--force`. Force replacement requires 
 
 The Claude Code plugin exposes `/translate-paper`, `/revayat-scientific-resume` and `/revayat-scientific-qa`. Codex and Cursor manifests use the same Rust-oriented skill instructions. In Codex invoke `$revayat-scientific`.
 
+### Additional discovery paths
+
+| Client | Entry in this repository |
+| --- | --- |
+| Copilot | `.copilot-plugin/plugin.json` and `.github/plugin/marketplace.json` |
+| Hermes | `.hermes-plugin/plugin.yaml` or the skill path above |
+| Kiro / Agent Plugins | Root `plugin.json` and `skills/revayat-scientific/SKILL.md` |
+| Devin, Kimi, Muse | `.devin-plugin/`, `.kimi-plugin/`, `.muse-plugin/` |
+| Gemini CLI | `gemini-extension.json` |
+| Pi | `package.json` and [local registration](../.pi/extensions/INSTALL.md) |
+| OpenCode | [Project installation](../.opencode/INSTALL.md) |
+
+A manifest supplies discovery metadata. Check your client's plugin list and run
+`revayat-scientific --version` from the installed bundle to confirm the active
+version. A host may require explicit trust or a restart.
+
+### Verify release 2.5
+
+Check the GitHub provenance and the pinned GPG key before extracting the ZIP.
+For example, run these commands from a directory containing the matching release
+assets. Compare the fingerprint with `AD46D65BE80708C2F6C93607C94F9CF383377BB8`
+before importing.
+
+```console
+gpg --show-keys --fingerprint release-signing-public-key.asc
+gpg --import release-signing-public-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check SHA256SUMS
+gh attestation verify revayat-scientific-2.5-x86_64-pc-windows-msvc.zip --repo KiaroSama/Revayat-Scientific-Skill
+```
+
+The Windows executables use a self-signed, timestamped Authenticode certificate.
+Windows does not grant it public trust. Compare the signer with the
+[public certificate](../signing/revayat-scientific.cer) and SHA-256
+`FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607`.
+Do not add a certificate to your system trust store just to silence a warning.
+
 ## Complete archive
 
 ```console

@@ -46,6 +46,26 @@ pub fn classify_source(filename: &str, bytes: &[u8]) -> Result<&'static str> {
     let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let category = match extension {
         "rs" => "rust",
+        "cer" if filename == "signing/revayat-scientific.cer" => {
+            use sha2::{Digest, Sha256};
+            ensure!(
+                format!("{:X}", Sha256::digest(bytes))
+                    == "FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607",
+                "unexpected Windows publisher certificate"
+            );
+            "configuration"
+        }
+        "rc" if filename == "crates/revayat-scientific/logo.rc" => {
+            ensure!(
+                std::str::from_utf8(bytes)?.lines().eq([
+                    "1 ICON \"../../docs/brand/Logo.ico\"",
+                    "101 RCDATA \"../../docs/brand/Logo.png\"",
+                ]),
+                "unexpected Windows resource directive"
+            );
+            "configuration"
+        }
+        "ico" if filename == "docs/brand/Logo.ico" && bytes.starts_with(&[0, 0, 1, 0]) => "data",
         "py" if filename == PYTHON_FIXTURE => {
             require_python_fixture(bytes)?;
             "python-runtime-fixture"

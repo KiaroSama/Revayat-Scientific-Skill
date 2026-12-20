@@ -15,6 +15,9 @@ Dockerfile* text eol=lf
 *.tex text eol=lf
 *.asc text eol=lf
 *.png binary
+*.ico binary
+*.cer binary
+*.rc text eol=lf
 *.ttf binary
 *.zip binary
 *.docx binary

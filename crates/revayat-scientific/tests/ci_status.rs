@@ -717,10 +717,8 @@ fn test_workflow_retains_manual_trigger_and_complete_final_dependency_set() {
     assert!(source.contains("  workflow_dispatch:"));
     let workflow: Value = serde_saphyr::from_str(&source).unwrap();
     let events = workflow["on"].as_object().unwrap();
-    assert_eq!(events.len(), 3);
-    for trigger in ["push", "pull_request", "workflow_dispatch"] {
-        assert!(events.contains_key(trigger));
-    }
+    assert_eq!(events.len(), 1);
+    assert!(events.contains_key("workflow_dispatch"));
     assert_eq!(
         workflow["on"]["workflow_dispatch"]["inputs"]["base_ref"]["required"],
         true

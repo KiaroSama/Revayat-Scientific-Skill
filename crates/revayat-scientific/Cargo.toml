@@ -9,6 +9,9 @@ description = "Native document integrity and scientific Persian translation tool
 publish = false
 default-run = "revayat-scientific"
 
+[features]
+gpu-hardware-test = []
+
 [dependencies]
 anyhow = "1.0"
 clap = { version = "4.6.8", features = ["derive"] }
@@ -49,8 +52,12 @@ unicode-bidi = "0.3"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_SystemInformation"] }
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Opc", "Win32_Storage_Vhd", "Win32_System_Com", "Win32_System_IO", "Win32_System_Ioctl", "Win32_System_Ole", "Win32_System_Variant", "Win32_System_Wmi"] }
+
+[build-dependencies]
+cc = "1.11.1"
+find-msvc-tools = "0.1.15"
 
 [lints]
 workspace = true

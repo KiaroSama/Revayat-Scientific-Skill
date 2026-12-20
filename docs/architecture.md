@@ -25,6 +25,21 @@ Source closure retains byte snapshots, CR/LF positions and included-file attribu
 
 DOCX edits target original story offsets, inspect package identity and preserve untouched members. Supported secondary stories resolve through declared content types and relationships. PDF transformations share admission checks for byte/object/page limits, encryption and unsupported signature/XFA structures. Exact format support is documented in the [DOCX](../skills/revayat-scientific/references/docx.md) and [PDF](../skills/revayat-scientific/references/pdf-processing.md) references.
 
+## Compute policy
+
+The top-level `--compute gpu|cpu` flag follows the job into the owned worker.
+GPU is the default. At one megapixel (1,048,576 pixels) or more, eligible 8-bit
+figures can use a dynamically loaded OpenCL GPU for white-background alpha
+compositing and integer box averages for the dark-image check. Small inputs and
+unsupported representations keep their CPU path. The worker uses a CPU fallback
+when the accelerator cannot run. Native image codecs, PDF parsing, OCR and
+typesetting remain separate. The skill does not change the host model's device.
+
+With `--compute cpu`, the worker never probes OpenCL and passes `--disable-gpu`
+to the controlled Chromium process. A separate application invoked by a caller
+can still select its own device. Both paths keep original streams and full-size
+figure checks. Compare pixel values before interpreting any performance result.
+
 ## Rendering and delivery
 
 The Rust DevTools client renders HTML using a real sandboxed Chromium-family browser and a restricted job-resource policy. The separate WeasyPrint adapter runs the actual external engine inside the Linux Docker/Podman image. It stages checked HTML/CSS/SVG and binary resources into a closed input view, rewrites typed resource references and rechecks original hashes before publication. Unsupported dynamic resource syntax fails admission. TeX uses the same image with a Rust entrypoint and fixed compiler arguments. Both container paths use read-only input, a finite aggregate output tmpfs, bounded chunk delivery with manifest hashes, and verified owned cleanup. A host compiler is not a production fallback. WeasyPrint's external Python packages stay inside the image. Poppler, Tesseract and LibreOffice provide their documented verification or conversion operations.

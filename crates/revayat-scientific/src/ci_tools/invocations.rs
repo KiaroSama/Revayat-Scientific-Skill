@@ -107,7 +107,7 @@ pub(super) fn workflow(filename: &str, value: &Value) -> Result<()> {
             | ".github/workflows/dependency-review.yml"
     ) {
         let triggers: &[&str] = if filename == ".github/workflows/ci.yml" {
-            &["push", "pull_request", "workflow_dispatch"]
+            &["workflow_dispatch"]
         } else {
             &["workflow_call"]
         };
@@ -117,7 +117,7 @@ pub(super) fn workflow(filename: &str, value: &Value) -> Result<()> {
         ensure!(
             events.len() == triggers.len()
                 && triggers.iter().all(|trigger| events.contains_key(*trigger)),
-            "CI root must run on pushes, pull requests and manual dispatch; children must be reusable only"
+            "CI root must use manual dispatch only and children must be reusable only"
         );
     }
     for job in value["jobs"]

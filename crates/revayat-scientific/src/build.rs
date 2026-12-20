@@ -72,7 +72,10 @@ fn validate_input_assets(inputs: &[PathBuf]) -> Result<()> {
         }) {
             ensure!(
                 !crate::images::inspect(path)?.requires_review,
-                "figure requires reviewed light-background original"
+                "figure requires reviewed light-background original: {}",
+                path.file_name()
+                    .unwrap_or(path.as_os_str())
+                    .to_string_lossy()
             );
         }
     }

@@ -36,6 +36,7 @@ fn test_metadata_and_references() -> Result<()> {
     ]);
     assert_eq!(workflow.matches("\n```text\n").count(), stages.len());
     assert_eq!(workflow.matches("Exit gate:").count(), stages.len());
+    let root_plugin: serde_json::Value = serde_json::from_slice(&fs::read(root.join("plugin.json"))?)?;
     for name in [
         "plugin.json",
         ".antigravity-plugin/plugin.json",
@@ -45,7 +46,8 @@ fn test_metadata_and_references() -> Result<()> {
     ] {
         let value: serde_json::Value = serde_json::from_slice(&fs::read(root.join(name))?)?;
         assert_eq!(value["name"], "revayat-scientific", "{name}");
-        assert_eq!(value["version"], "2.2.3", "{name}");
+        assert_eq!(value["version"], env!("CARGO_PKG_VERSION"), "{name}");
+        assert_eq!(value["description"], root_plugin["description"], "{name}");
         assert_eq!(value["license"], "GPL-3.0-or-later", "{name}");
         assert!(
             value["keywords"].as_array().unwrap().iter().any(|v| v == "rust"),
@@ -55,7 +57,6 @@ fn test_metadata_and_references() -> Result<()> {
             assert!(root.join(skills_path).is_dir(), "{name}");
         }
     }
-    let root_plugin: serde_json::Value = serde_json::from_slice(&fs::read(root.join("plugin.json"))?)?;
     assert_eq!(root_plugin["$schema"], "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
     let root_allowed = [
         "$schema", "name", "version", "description", "author",
@@ -87,7 +88,7 @@ fn test_metadata_and_references() -> Result<()> {
     assert_eq!(claude_mkt["name"], "revayat-scientific-skill");
     assert_eq!(claude_mkt["plugins"][0]["name"], "revayat-scientific");
     assert_eq!(claude_mkt["plugins"][0]["source"], "./");
-    assert_eq!(claude_mkt["plugins"][0]["version"], "2.2.3");
+    assert_eq!(claude_mkt["plugins"][0]["version"], env!("CARGO_PKG_VERSION"));
     let codex_mkt: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(".agents/plugins/marketplace.json"))?)?;
     assert_eq!(codex_mkt["name"], "revayat-scientific-skill");
@@ -102,6 +103,38 @@ fn test_metadata_and_references() -> Result<()> {
     assert_eq!(cursor_mkt["name"], "revayat-scientific-skill");
     assert_eq!(cursor_mkt["plugins"][0]["name"], "revayat-scientific");
     assert_eq!(cursor_mkt["plugins"][0]["source"], "./");
+    for name in [
+        ".copilot-plugin/plugin.json",
+        ".devin-plugin/plugin.json",
+        ".kimi-plugin/plugin.json",
+        ".muse-plugin/plugin.json",
+        "gemini-extension.json",
+        "package.json",
+        ".agents/plugins/marketplace.json",
+        ".claude-plugin/marketplace.json",
+        ".cursor-plugin/marketplace.json",
+        ".github/plugin/marketplace.json",
+        ".muse-plugin/marketplace.json",
+    ] {
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(root.join(name))?)?;
+        let plugin = data.get("plugins").map_or(&data, |plugins| &plugins[0]);
+        for field in ["name", "version", "description"] {
+            assert_eq!(plugin[field], root_plugin[field], "{name}: {field}");
+        }
+    }
+    let hermes: serde_json::Value =
+        serde_saphyr::from_str(&fs::read_to_string(root.join(".hermes-plugin/plugin.yaml"))?)?;
+    for field in ["name", "version", "description", "homepage", "repository"] {
+        assert_eq!(hermes[field], root_plugin[field], "Hermes: {field}");
+    }
+    let muse: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(".muse-plugin/plugin.json"))?)?;
+    assert_eq!(muse["capabilities"]["skills"][0]["path"], "skills/revayat-scientific/SKILL.md");
+    let package: serde_json::Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
+    assert_eq!(package["pi"]["skills"][0], "./skills");
+    for path in [".hermes-plugin/INSTALL.md", ".opencode/INSTALL.md", ".pi/extensions/INSTALL.md"] {
+        assert!(root.join(path).is_file(), "{path}");
+    }
     Ok(())
 }
 #[test]
@@ -148,7 +181,7 @@ fn test_install_launchers_replacement_and_logs() -> Result<()> {
     let executable = target.join("bin").join(if cfg!(windows) { "revayat-scientific.exe" } else { "revayat-scientific" });
     let output = delivery_command(&executable, &f.root, &["--version"], None)?;
     assert!(output.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("2.2.3"));
+    assert_eq!(std::str::from_utf8(&output.stdout)?.trim(), concat!("revayat-scientific ", env!("CARGO_PKG_VERSION")));
     assert!(target.join("LICENSE").is_file());
     #[cfg(unix)]
     assert_companion_layout(&executable, &f.root)?;
