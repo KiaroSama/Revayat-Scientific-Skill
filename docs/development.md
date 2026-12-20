@@ -29,11 +29,11 @@ cargo run --locked --bin revayat-scientific -- migration-check
 cargo run --locked --bin revayat-scientific -- validate
 ```
 
-Build all binaries with `cargo build --locked --workspace --bins` before invoking
-development commands: Unix commands require adjacent `revayat-process-owner`, and
-Windows packages require adjacent `revayat-quota-worker.exe` for the fixed native
-quota and kernel-control roles. Building only the CLI with `cargo run` does not build its platform
-sibling. The status-publishing CI jobs explicitly build workspace binaries.
+The published CLI can run by itself. Build the full workspace for development
+because the test runner, Linux isolation fixtures, notice generator and Windows
+authority checks exercise dedicated test binaries. These tools stay outside
+the signed archives. The release workflow builds only the application for the
+requested target.
 Development and test profiles use level-one
 optimization for bounded parsing and repeated payload hashing, and strip symbols
 so the combined native payload remains under its unchanged 64 MiB admission
@@ -102,10 +102,10 @@ while the container runs the normal worker and process owner without LLVM.
 Only the instrumented debug hosts select this fixed location at compile time.
 The worker's environment, identity checks and all 36 case requirements remain intact.
 
-For version 2.5.0 dispatch the signed release workflow with tag `2.5` after CI
+For version 2.6.0 dispatch the signed release workflow with tag `2.6` after CI
 and the push scan pass on main. The release helper checks the latest matching
-runs and the current main SHA before signing. Both Windows payloads require
-timestamped SHA-256 Authenticode signatures. The protected signing environment
+runs and the current main SHA before signing. Each Windows package contains one executable with a
+timestamped SHA-256 Authenticode signature. The protected signing environment
 uses the project certificate pinned in `signing/revayat-scientific.cer` and
 tests a one-byte mutation on the disposable worker. Keep signing credentials
 out of the checkout, logs and build artifacts. GPG signatures and provenance
@@ -199,3 +199,18 @@ Upstream discovery and the documents actually reviewed are recorded in
 and its linked revision inventory. External document engines retain their own
 implementations and licenses. This checkout contains no separate web application
 or Cloudflare Worker source tree; HTML document templates remain document assets.
+
+## Publication evidence for 2.6
+
+The Linux portable job runs the admission comparison with `REVAYAT_BENCH_FIGURES=1`.
+The benchmark uses a 4096 × 3072 RGB PNG. Seven pairs alternate the prior eager
+statistics path and the default path that omits unnecessary work. It checks
+the decoded pixels, source identity, inversion decision and encoded PNG.
+Compare the two median microsecond values in the CI log. These timings cover
+image preparation only and exclude model inference and rendering.
+
+The final CI reporter generates `ci.svg` and `coverage.svg` from the validated
+job results and the coverage status linked to that run. A missing or stale
+measurement cannot pass. Only the generated badge directory is deployed
+to GitHub Pages. The deployment job has no checkout or repository write access.
+Check the embedded revision in both images against main after deployment.

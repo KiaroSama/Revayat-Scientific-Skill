@@ -6,18 +6,19 @@
 
 **Translate scientific sources from any language into accurate Persian with editable sources, preserved document objects and a verified PDF.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
-[![Linux function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Scientific-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B%3F%28%40.context%3D%3D%27coverage%27%29%5D.description&label=coverage&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![CI](https://kiarosama.github.io/Revayat-Scientific-Skill/ci.svg)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![Linux function coverage](https://kiarosama.github.io/Revayat-Scientific-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/gitleaks.yml)
-[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Revayat-Scientific-Skill?label=release&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest)
-[![Version tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Scientific-Skill?label=tag&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tags)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Scientific-Skill?label=license&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Revayat-Scientific-Skill?sort=date&label=Version&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-8250df?logo=rust&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/rust-toolchain.toml)
 [![Supported platforms](https://img.shields.io/badge/Windows%20%26%20Linux-x64%20%7C%20arm64-0369a1?label=platforms&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](docs/installation.md)
+[![Vazirmatn](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-087f63?style=flat-square)](skills/revayat-scientific/references/pdf-output.md)
+[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](skills/revayat-scientific/references/multi-agent-workflow.md)
 [![CPU and OpenCL](https://img.shields.io/badge/compute-CPU%20%7C%20OpenCL-14666a?label=compute&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/architecture.md)
-[![Signed packages](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/release.yml?label=signing&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![Signed packages](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/release.yml?branch=main&label=signing&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
 [![Repo size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Scientific-Skill?label=size&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tree/main)
-[![Installation](https://img.shields.io/badge/install-plugins%20%7C%20CLI-0550ae?label=install&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/installation.md)
 [![Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0969da?label=docs&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/README.fa.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
@@ -46,15 +47,15 @@ Install the [pinned Rust toolchain](https://rustup.rs/) to build from source:
 ```console
 git clone --branch main https://github.com/KiaroSama/Revayat-Scientific-Skill.git
 cd Revayat-Scientific-Skill
-cargo build --locked --release --workspace --bins
+cargo build --locked --release -p revayat-scientific --bin revayat-scientific
 cargo run --locked --release --bin revayat-scientific -- install --agent codex
 ```
 
 Use `--agent all` for detected hosts, `--scope project --path <directory>` for a project, or `--dest <final-skill-directory>` for another host. Existing installations require `--force` and an unambiguous Revayat identity. All targets are staged before activation; previous copies remain in `skill-backups`. See [installation](docs/installation.md).
 
-Native executables and `.skill` archives are produced by the target-specific CI jobs. Signed release ZIPs are available from [GitHub Releases](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases); CI artifacts and published releases have separate verification records. On Linux, keep `bin/revayat-scientific` and `bin/revayat-process-owner` together from the same build and revision. Windows packages keep `bin/revayat-scientific.exe` with `bin/revayat-quota-worker.exe`, the fixed native quota and kernel-control worker. A native archive also contains `SKILL.md`, references, allowed assets, agent metadata, license and notices. An installed payload needs no language interpreter, but external document engines remain separate.
+Download the [signed ZIP for your platform](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest). Each package contains a single executable in `bin/`, named `revayat-scientific.exe` on Windows or `revayat-scientific` on Linux.
 
-Build all binaries with the command above before installing, packaging or using source commands. `cargo run --bin revayat-scientific` alone does not rebuild its platform sibling. A missing, linked or nonregular companion is refused; adjacency and collected bytes are checked, not a signed same-build/version handshake.
+Keep the skill, references and templates in the extracted directory. Document engines such as Chromium are separate prerequisites. Read the [installation guide](docs/installation.md) for signature checks and upgrades.
 
 See [host installation](docs/installation.md) for the manifest and skill paths, including Hermes, OpenCode, Gemini, Pi, Kimi, Muse and Devin.
 
@@ -121,7 +122,16 @@ Give the host agent this repository or the generated `.skill` archive, then ask 
 
 ## How it works
 
-The skill's nine steps cover setup through delivery. Each translation uses [six specialist stages](skills/revayat-scientific/references/multi-agent-workflow.md): initial translation, layout and typesetting, review, application, file re-check and fixes, then final review and delivery. A host that cannot spawn subagents discloses that limit and runs the same six passes in order. Rust provides the source model, parsers, document and renderer tools, installers and CI checks. See [architecture](docs/architecture.md).
+### Six-stage multi-agent workflow
+
+1. Translate from the source with a locked glossary and flag ambiguous passages.
+2. Set the draft in Vazirmatn. Preserve figures, equations, tables and page geometry.
+3. Have an independent reader check the claims against the source and read the Persian on its own.
+4. Apply accepted edits to the working document and record the decisions.
+5. Reopen the actual output. Check fonts, links, visual layout and text order. Repair and rebuild as needed.
+6. Have a fresh reviewer sign off on the exact file being delivered.
+
+See the [stage prompts and handoffs](skills/revayat-scientific/references/multi-agent-workflow.md) and [parallel assignments](skills/revayat-scientific/references/parallel-work.md). A single-agent run records self-review explicitly. The [architecture guide](docs/architecture.md) describes which checks the CLI can perform.
 
 ## What it is honest about
 

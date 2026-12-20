@@ -1,6 +1,10 @@
 # Six-stage translation workflow
 
-Run all six stages on every translation job, including one-page and text-only jobs. Steps 1 through 4 in [SKILL.md](../SKILL.md) establish tool readiness, source, terminology and assets. The six specialist stages below govern the work from the first draft to delivery. The coordinator spawns a fresh agent for each stage using the host's native delegation tool, in order. Stages 3 and 6 are separate reviews by agents that did not write, apply or fix the translation. Agents may use the same model. Specialists do not spawn other agents.
+Use the six stages for one page, a journal article, a technical book or a batch. Adapted from the [Revayat Novel workflow](https://github.com/KiaroSama/Revayat-Novel-Skill/blob/1ad021412af3e45f9c0f377421ca6cccdb1a72f7/skills/revayat-novel/references/multi-agent-workflow.md). The scientific document, its inventory and its linked assets replace the novel's book representation.
+
+One coordinator owns the source snapshot, editable master, glossary, coverage and log. Run `doctor` first. Establish the language, edition, deliverable, renderer, voice brief, page geometry and consent to delegate. Ask before delegation if the user has not selected it. With permission, assign a fresh specialist to each stage in order. The two reviewers must be independent of writing, applying and fixing the translation. Specialists do not spawn agents. A solo run follows the [same checks](#single-agent-fallback).
+
+For each assignment record the source digest, unit range, current glossary and draft revisions, role, writable destination and adjacent context. Reject incomplete replies and stale revisions. Record the number of open findings after every handoff. A worker may propose a term. Only the coordinator can accept it and issue a new glossary snapshot.
 
 ## Handoffs and ownership
 
@@ -21,9 +25,13 @@ Any failed, inconclusive or unperformed required check blocks delivery. Keep the
 
 ## Stage 1: Initial translation
 
+‏⁧ترجمهٔ اولیه⁩
+
+Choose the route before translation. Keep page IDs for PDFs, paragraph and run IDs for DOCX, and source file and span for TeX or HTML. Hand off every unit with its citations, quantities and glossary proposals. For books, [assign disjoint sections](parallel-work.md) and keep neighboring paragraphs read-only.
+
 Role: translator. Inputs: original source, inventory, assigned ranges and approved `terms.tsv`. Translate directly into scholarly Persian. Preserve source meaning, including uncertainty, and keep protected material traceable to its source. Deliver the located draft with coverage and term proposals. Exit gate: every assigned unit is accounted for and unresolved source ambiguities are recorded without guesses.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the initial translation agent. Read {{SOURCE_PATH}} and {{INVENTORY_PATH}} for {{SOURCE_SCOPE}}. Use {{GLOSSARY_PATH}} at {{GLOSSARY_REVISION}}, {{TARGET_FORMAT}}, and these files in {{REFERENCES_DIR}}: source-languages.md, scientific-style.md, rtl-bidi.md, and the bundled voice/README.md, voice/persian/ files it routes, and voice/humanizer/SKILL.md. Apply the vendored patterns without an external plugin. Translate directly into idiomatic scholarly Persian; remove robotic calques, officialese and AI tells without changing scientific claims, hedges, negation, precision, quantities, units, equations, numbering, citations or protected originals.
@@ -34,9 +42,13 @@ Write the draft and proposals only in {{WORK_DIR}}. At {{STAGE_OUTPUT_PATH}}, re
 
 ## Stage 2: Layout and typesetting
 
+‏⁧حروف‌چینی و صفحه‌آرایی⁩
+
+Give every figure, note, formula, heading and reference a destination. Pair the original page with its draft view. Use the bundled Vazirmatn faces for Persian body text, captions, headers, footnotes and code labels. Record the real font, weight and source for each exception. Preserve scientific symbols and rasterized originals.
+
 Role: document designer. Inputs: accepted draft, source page/object inventory, approved assets and target format. Prepare the RTL scaffold and layout plan. Deliver the editable scaffold, object map and any limitations. Exit gate: all source objects and cross-references have targets and the plan specifies a viable format, font and renderer.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the layout and typesetting agent. Read {{SOURCE_PATH}}, {{INVENTORY_PATH}}, {{DRAFT_PATH}} and {{MANIFEST_PATH}}. Build the layout plan and editable scaffold for {{TARGET_FORMAT}} in {{WORK_DIR}}. Use templates in {{ASSETS_DIR}} and the applicable layout-and-images.md, rtl-bidi.md and pdf-output.md in {{REFERENCES_DIR}}. Match approved source page geometry and use the approved font (Vazirmatn by default). Plan RTL paragraphs and headings; use appropriate script isolation, including RLM before RLI for English-led Persian on auto-direction surfaces and PDI to close the isolate. Use format-native direction for DOCX runs, LaTeX and HTML where applicable. Account for each figure, table, caption, equation, heading and cross-reference with its stable source ID. For text-only output, plan the heading, caption and reference order without inventing pagination. Do not change scientific content or overwrite inputs.
@@ -47,9 +59,13 @@ At {{STAGE_OUTPUT_PATH}}, record the scaffold and log paths, geometry, font, for
 
 ## Stage 3: Review
 
+‏⁧بازبینی مستقل⁩
+
+Read each Persian paragraph with the source hidden. Mark ambiguous pronouns, stacked nouns, empty transitions and translations that sound like English in Persian word order. Reopen the source and check each suggested edit against the claim, degree of certainty, negation and quantities. Separate the meaning verdict from the fluency verdict. Return findings with locations, reasons and proposed corrections.
+
 Role: independent source and layout reviewer. Inputs: original, draft, approved glossary, coverage and layout plan. Check fidelity before fluency; test whether the plan can preserve source objects and script direction. Deliver findings only. Exit gate: review covers every assigned range and each finding can be located and verified against the source or layout contract.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the independent Stage 3 reviewer. Read {{SOURCE_PATH}}, {{DRAFT_PATH}}, {{LAYOUT_PLAN_PATH}}, {{INVENTORY_PATH}}, {{COVERAGE_PATH}} and {{GLOSSARY_PATH}} at {{GLOSSARY_REVISION}} for {{SOURCE_SCOPE}}. In {{REFERENCES_DIR}}, use review.md, evidence-and-terminology.md, scientific-style.md, fluency-gold.md, rtl-bidi.md, and the bundled voice/README.md, voice/persian/ files it routes, and voice/humanizer/SKILL.md. Compare the draft with the original for omissions, additions, changed claims or hedges, lost precision, term drift, incorrect numbers, units, equations and citations. Apply the voice patterns without a plugin: require idiomatic scholarly Persian free of robotic calques, officialese and AI tells.
@@ -59,9 +75,13 @@ Write one finding per line as FLAG | location | severity | category | issue | fa
 
 ## Stage 4: Apply translation
 
+‏⁧اعمال ترجمه و اصلاحات⁩
+
+Apply one reviewed batch to the locked revision. Resolve conflicts before merging. Recheck glossary dependencies, neighboring sentences, emphasis, links and numbering. List each finding as repaired, disputed with evidence, or open. Keep the previous candidate available until the new one passes.
+
 Role: document integrator. Inputs: accepted draft, layout scaffold and verified findings. Apply the translation and every verified finding to the actual target format. Deliver the buildable source, candidate file and reconciled ledger updates. Exit gate: every verified finding has an applied change, scoped checks pass and the staged candidate opens or builds successfully.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the apply-translation agent. Read the original {{SOURCE_PATH}}, accepted {{DRAFT_PATH}}, {{LAYOUT_PLAN_PATH}} and {{SCAFFOLD_PATH}}, plus verified {{FINDINGS_PATH}}. Assemble the actual {{TARGET_FORMAT}} under {{WORK_DIR}}. Apply every verified finding and record its source and resulting target location. Preserve source IDs and objects; report a conflict rather than inventing a resolution. Reconcile {{GLOSSARY_PATH}}, {{COVERAGE_PATH}} and {{PROGRESS_PATH}} as proposed updates in your staging directory. Use the strict checks and supported build route in {{SKILL_PATH}} with {{MANIFEST_PATH}} and {{LEVEL}}; compile or export into staging and reopen the file. For a text-only target, write and reopen the final-format UTF-8 candidate and record the inapplicable render checks.
@@ -71,9 +91,13 @@ At {{STAGE_OUTPUT_PATH}}, record the editable source, candidate, update and log 
 
 ## Stage 5: Re-check the file and fix issues
 
+‏⁧بررسی دوبارهٔ فایل و رفع ایرادها⁩
+
+Collect all checks on one build before editing. Compare rendered pages with the originals at reading size and inspect figures at full resolution. Check that Vazirmatn is embedded, Persian text copies in logical order and no fallback face quietly replaces it. Repair the editable source, rebuild and renew checks affected by any changed bytes.
+
 Role: file verifier and repairer. Inputs: actual Stage 4 candidate and editable source, original source, assets and review records. Inspect the candidate and fix defects in editable source. Deliver the rebuilt file, fix log and fresh verification evidence. Exit gate: zero open defects and all required checks pass on the last build.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the Stage 5 file re-check and fix agent. Inspect {{CANDIDATE_PATH}} itself using {{EDITABLE_SOURCE_PATH}}, {{SOURCE_PATH}}, {{INVENTORY_PATH}}, {{MANIFEST_PATH}}, {{GLOSSARY_PATH}} and the applicable format gates in {{SKILL_PATH}}. Run strict lint and check bidi isolates and direction. For PDF, check extraction order, fonts, exact page geometry, figure fidelity, and inspect raster samples and every page with complex or changed material. For DOCX, reopen the package and verify document parts, text, styles, direction, objects and relationships; render for visual checks where required. For LaTeX, verify the complete source closure and generated output using its supported build route. For text, reopen the UTF-8 file and verify content, direction and structure.
@@ -84,9 +108,13 @@ Fix defects in a private source copy in {{WORK_DIR}}, rebuild, and rerun all aff
 
 ## Stage 6: Final review and delivery
 
+‏⁧بازبینی نهایی و تحویل⁩
+
+Match the file digest to the repair log. Recheck corrected sentences, cross-part joins and page evidence. Confirm every expected return is current, all workers have finished and no unresolved failure remains. A successful build cannot substitute for reading the delivered Persian.
+
 Role: independent final reviewer. Inputs: original source, exact rebuilt candidate, editable source, full coverage and Stage 5 fix log. Verify final bytes and compare them with the original, including corrected spans and document joins. Deliver the receipt and approved files through the coordinator. Exit gate: the reviewer has inspected the exact delivery bytes, all required checks are conclusive, and no issue remains open.
 
-Agent prompt:
+**Role prompt**
 
 ```text
 You are the independent final reviewer. Read {{SOURCE_PATH}}, {{INVENTORY_PATH}}, {{REBUILT_PATH}}, {{EDITABLE_SOURCE_PATH}}, {{COVERAGE_PATH}}, {{GLOSSARY_PATH}} and {{STAGE_5_RECEIPT_PATH}}. Use {{REFERENCES_DIR}}/voice/README.md, the voice/persian/ files it routes, and voice/humanizer/SKILL.md without a plugin. Confirm the rebuilt file digest. Compare the actual file with the original for coverage, claims, hedges, precision, figures, equations and citations. Require idiomatic scholarly Persian with no robotic calques, officialese or AI tells.
@@ -103,4 +131,4 @@ Use [parallel-work.md](parallel-work.md#book-and-batch-orchestration) for shard 
 
 ## Single-agent fallback
 
-Use this only when the host physically lacks a subagent spawning mechanism. Tell the user before drafting and record `single-agent fallback` and the observed capability limit in `progress.md` and the translation log. Run the same six prompts as separate passes in the same order, with the same handoffs and stop conditions. Mark Stages 3 and 6 as `self-review`, never as independent. Time, cost, user preference or a failed or denied spawn on a capable host does not qualify for this fallback. Respect a direction to stop or withhold delegation; do not reclassify it as an incapable host.
+When the user chooses one agent or the host has no delegation mechanism, record the reason before drafting. Run all six prompts in order, with the same receipts, checkpoints and stop conditions. Record Stages 3 and 6 as self-review. A failed dispatch leaves a missing assignment. Retry that assignment within the agreed budget or ask the user to change the arrangement. Do not promote an absent review.

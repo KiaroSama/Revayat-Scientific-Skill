@@ -11,34 +11,44 @@ fn delivery_command(
     if let Some(repository) = repository {
         command.env.insert("REVAYAT_REPOSITORY".into(), repository.as_os_str().into());
     } else {
-        // Installed/extracted binaries must resolve their own sibling companion,
-        // without borrowing the build tree's owner or dropping nested accounting.
+        // Installed/extracted binaries must keep nested accounting without
+        // borrowing the development harness's owner override.
         command.env_remove.push("REVAYAT_RUNTIME_OWNER".into());
     }
     command.timeout = std::time::Duration::from_secs(30);
     command.max_output = 128 * 1024;
     revayat_scientific::runtime::run(&command)
 }
-#[cfg(unix)]
-fn assert_companion_layout(executable: &Path, directory: &Path) -> Result<()> {
-    let companion = executable.parent().unwrap().join("revayat-process-owner");
-    assert_eq!(fs::read(&companion)?, fs::read(env!("CARGO_BIN_EXE_revayat-process-owner"))?);
-    use std::os::unix::fs::PermissionsExt;
-    assert_eq!(fs::metadata(&companion)?.permissions().mode() & 0o777, 0o755);
-    let version = delivery_command(&companion, directory, &["--version"], None)?;
-    assert!(version.success());
-    assert_eq!(std::str::from_utf8(&version.stdout)?.trim(), concat!("revayat-process-owner ", env!("CARGO_PKG_VERSION")));
-    let held = companion.with_file_name("retained-owner");
-    fs::rename(&companion, &held)?;
-    let missing = delivery_command(executable, directory,
-        &["run-check", "--timeout", "5", "--", held.to_str().unwrap(), "--version"], None);
-    fs::rename(&held, &companion)?;
-    let missing = missing?;
-    assert!(!missing.success(), "installed entry must not borrow original build companion");
+fn assert_single_executable(executable: &Path, directory: &Path) -> Result<()> {
+    let binary_dir = executable.parent().unwrap();
+    let entries = fs::read_dir(binary_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path(), executable);
+    assert_eq!(fs::read(executable)?, fs::read(env!("CARGO_BIN_EXE_revayat-scientific"))?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(executable)?.permissions().mode() & 0o777, 0o755);
+        let refused = delivery_command(executable, directory, &["--internal-owner-v1"], None)?;
+        assert!(!refused.success(), "private mode must require its socket protocol");
+        assert!(refused.stdout.is_empty());
+        let mut check = revayat_scientific::runtime::CommandSpec::new(executable)
+            .args(["run-check", "--timeout", "5", "--"])
+            .args([executable.as_os_str(), std::ffi::OsStr::new("--version")]);
+        check.cwd = Some(directory.to_owned());
+        check.timeout = std::time::Duration::from_secs(30);
+        check.env.insert(
+            "REVAYAT_RUNTIME_OWNER".into(),
+            binary_dir.join("missing-development-owner").into_os_string(),
+        );
+        let ready = revayat_scientific::runtime::run(&check)?;
+        assert!(ready.success(), "the installed CLI must own its nested process");
+        assert_eq!(std::str::from_utf8(&ready.stdout)?.trim(), concat!("revayat-scientific ", env!("CARGO_PKG_VERSION")));
+    }
     let ready = delivery_command(executable, directory,
-        &["run-check", "--timeout", "5", "--", companion.to_str().unwrap(), "--version"], None)?;
+        &["run-check", "--timeout", "5", "--", executable.to_str().unwrap(), "--version"], None)?;
     assert!(ready.success());
-    assert_eq!(std::str::from_utf8(&ready.stdout)?.trim(), concat!("revayat-process-owner ", env!("CARGO_PKG_VERSION")));
+    assert_eq!(std::str::from_utf8(&ready.stdout)?.trim(), concat!("revayat-scientific ", env!("CARGO_PKG_VERSION")));
     Ok(())
 }
 fn assert_document_commands(executable: &Path, directory: &Path) -> Result<()> {

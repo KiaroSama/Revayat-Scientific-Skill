@@ -356,6 +356,12 @@ pub fn check(
             continue;
         }
         for token in english_tokens.find_iter(&isolate.body) {
+            // The licence name is singular. Still check other words in this run.
+            if token.as_str() == "Commons"
+                && isolate.body[..token.start()].split_whitespace().next_back() == Some("Creative")
+            {
+                continue;
+            }
             if let Some(stem) = english_plural_stem(token.as_str()) {
                 add(
                     "error",

@@ -39,7 +39,7 @@ jobs:
           cache: false
 
       - name: Build the native scanner controller and actual Git child adapter
-        run: cargo build --locked -p revayat-scientific --bin revayat-scientific --bin revayat-process-owner --bin revayat-gitleaks-git
+        run: cargo build --locked -p revayat-scientific --bin revayat-scientific --bin revayat-gitleaks-git
 
       - name: Scan Git history with the verified Gitleaks CLI
         run: target/debug/revayat-scientific --timeout 1100 check-workflows gitleaks

@@ -49,6 +49,7 @@ Thumbs.db
 !/.env.dist
 
 /execution/
+/badge-site/
 /release-stage/
 /release-assets/
 /.revayat-tex-owner-*/

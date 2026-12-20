@@ -8,18 +8,19 @@
 
 **ترجمهٔ علمی از هر زبان به فارسی، همراه با منبع ویرایش‌پذیر، حفظ اجزای سند و PDF بررسی‌شده.**
 
-[![CI](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
-[![Linux function coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2FKiaroSama%2FRevayat-Scientific-Skill%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B%3F%28%40.context%3D%3D%27coverage%27%29%5D.description&label=coverage&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![CI](https://kiarosama.github.io/Revayat-Scientific-Skill/ci.svg)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
+[![Linux function coverage](https://kiarosama.github.io/Revayat-Scientific-Skill/coverage.svg)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml)
 [![Gitleaks](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/gitleaks.yml?branch=main&event=push&label=Gitleaks&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/gitleaks.yml)
-[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Revayat-Scientific-Skill?label=release&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest)
-[![Version tag](https://img.shields.io/github/v/tag/KiaroSama/Revayat-Scientific-Skill?label=tag&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tags)
 [![License](https://img.shields.io/github/license/KiaroSama/Revayat-Scientific-Skill?label=license&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/KiaroSama/Revayat-Scientific-Skill?sort=date&label=Version&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest)
 [![Rust](https://img.shields.io/badge/Rust-1.100.1-8250df?logo=rust&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/rust-toolchain.toml)
 [![Supported platforms](https://img.shields.io/badge/Windows%20%26%20Linux-x64%20%7C%20arm64-0369a1?label=platforms&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![Plugin formats](https://img.shields.io/badge/Plugins-multi--host-0284c7?style=flat-square)](docs/installation.md)
+[![Vazirmatn](https://img.shields.io/badge/Font-Vazirmatn%20v33.003-087f63?style=flat-square)](skills/revayat-scientific/references/pdf-output.md)
+[![Six-stage multi-agent workflow](https://img.shields.io/badge/Workflow-6--stage%20multi--agent-d97706?style=flat-square)](skills/revayat-scientific/references/multi-agent-workflow.md)
 [![CPU and OpenCL](https://img.shields.io/badge/compute-CPU%20%7C%20OpenCL-14666a?label=compute&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/architecture.md)
-[![Signed packages](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/release.yml?label=signing&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
+[![Signed packages](https://img.shields.io/github/actions/workflow/status/KiaroSama/Revayat-Scientific-Skill/release.yml?branch=main&label=signing&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/release.yml)
 [![Repo size](https://img.shields.io/github/repo-size/KiaroSama/Revayat-Scientific-Skill?label=size&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/tree/main)
-[![Installation](https://img.shields.io/badge/install-plugins%20%7C%20CLI-0550ae?label=install&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/docs/installation.md)
 [![Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0969da?label=docs&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/README.fa.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](README.md#donate)
 
@@ -50,7 +51,7 @@
 ```console
 git clone --branch main https://github.com/KiaroSama/Revayat-Scientific-Skill.git
 cd Revayat-Scientific-Skill
-cargo build --locked --release --workspace --bins
+cargo build --locked --release -p revayat-scientific --bin revayat-scientific
 cargo run --locked --release --bin revayat-scientific -- install --agent codex
 ```
 
@@ -58,9 +59,9 @@ cargo run --locked --release --bin revayat-scientific -- install --agent codex
 
 گزینهٔ `--agent all` میزبان‌های شناسایی‌شده، `--scope project --path <directory>` پروژه و `--dest <directory>` مقصد سفارشی را انتخاب می‌کند. جایگزینی با `--force` فقط برای نصب دارای هویت روشن روایت مجاز است. همهٔ مقصدها پیش از فعال‌سازی آماده می‌شوند و نسخهٔ قبلی در `skill-backups` می‌ماند. [جزئیات نصب](docs/installation.md).
 
-کارهای CI برای هر سیستم‌عامل فایل اجرایی و آرشیو `.skill` می‌سازند. آرشیوهای ZIP امضاشده در [انتشارهای GitHub](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases) در دسترس‌اند؛ خروجی CI و انتشار نهایی سابقهٔ بررسی جداگانه دارند. در Linux، دو فایل `bin/revayat-scientific` و `bin/revayat-process-owner` را از همان build و revision کنار هم نگه دارید. در Windows نیز `bin/revayat-scientific.exe` و `bin/revayat-quota-worker.exe`، ورکر ثابت سهمیه و کنترل‌های بومی هسته، باید از همان build کنار هم باشند. آرشیو شامل اسکیل، مراجع، assetهای مجاز، فرادادهٔ ایجنت، مجوز و اعلان‌ها نیز هست. نصب ساخته‌شده به مفسر زبان دیگری نیاز ندارد، اما موتورهای پردازش سند جدا هستند.
+برای نصب آماده، [بستهٔ امضاشدهٔ متناسب با سیستم خود](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/latest) را بگیرید. در پوشهٔ `bin` فقط یک برنامه هست. نام آن در ویندوز `revayat-scientific.exe` و در لینوکس `revayat-scientific` است.
 
-پیش از نصب، بسته‌بندی یا استفاده از فرمان‌های سورس، همهٔ binaryها را با فرمان بالا بسازید. `cargo run --bin revayat-scientific` به‌تنهایی برنامهٔ همراه هر پلتفرم را دوباره نمی‌سازد. companion مفقود، لینک‌شده یا غیرعادی رد می‌شود؛ کنارهم‌بودن و بایت‌های جمع‌آوری‌شده بررسی می‌شوند، نه اصالت امضاشده یا سازگاری نسخهٔ دو برنامه.
+پوشه‌های راهنما و منابع را کنار برنامه نگه دارید. برای ساخت PDF به موتور صفحه‌آرایی سازگار هم نیاز دارید. [راهنمای نصب و ارتقا](docs/installation.md) روش بررسی امضا و نگهداری نسخهٔ پشتیبان را توضیح می‌دهد.
 
 برای نصب در محیط‌های مختلف از [راهنمای نصب](docs/installation.md) استفاده کنید. این راهنما مسیرهای Hermes، OpenCode، Gemini، Pi، Kimi، Muse و Devin را هم توضیح می‌دهد.
 
@@ -139,7 +140,16 @@ revayat-scientific pdf --help
 
 ## معماری
 
-‏⁧راهنمای مهارت ۹ گام دارد، از آماده‌کردن ابزار تا تحویل فایل. هر ترجمه [۶ مرحلهٔ تخصصی](skills/revayat-scientific/references/multi-agent-workflow.md) دارد: ترجمهٔ اولیه، صفحه‌آرایی، بازبینی، اعمال ترجمه، بررسی دوبارهٔ فایل و رفع ایرادها، و بازبینی نهایی و تحویل. اگر میزبان نتواند ایجنت جداگانه اجرا کند، این محدودیت را اعلام می‌کند و همان مراحل را به‌ترتیب پیش می‌برد. ابزارهای پردازش سند، رندر، نصب و بررسی مخزن با Rust نوشته شده‌اند. [معماری](docs/architecture.md).⁩
+### شش مرحلهٔ ترجمه و بازبینی
+
+۱. مترجم متن را با واژه‌نامهٔ مشترک ترجمه می‌کند و بخش‌های مبهم را مشخص می‌کند.
+۲. صفحه‌آرا متن، جدول‌ها، فرمول‌ها و شکل‌های اصلی را با قلم وزیرمتن می‌چیند.
+۳. بازبین مستقل ترجمه را با اصل مقاله می‌سنجد و جمله‌های نامأنوس را جداگانه باز می‌خواند.
+۴. ویراستار اصلاحات را در فایل اصلی اعمال می‌کند و دلیل هر تغییر را ثبت می‌کند.
+۵. بازبین فایل، PDF یا سند نهایی را باز می‌کند و قلم، پیوندها و ترتیب خواندن متن را می‌آزماید.
+۶. بازبین نهایی فقط همان نسخه‌ای را تأیید می‌کند که بررسی کرده است.
+
+برای کار گروهی، [راهنمای نقش‌ها](skills/revayat-scientific/references/multi-agent-workflow.md) و [تقسیم فصل‌ها](skills/revayat-scientific/references/parallel-work.md) را بخوانید. در اجرای تک‌نفره، بازخوانی خود مترجم جداگانه ثبت می‌شود.
 
 ## آنچه صادقانه باید گفت
 

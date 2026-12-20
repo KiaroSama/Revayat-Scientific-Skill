@@ -27,8 +27,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-      - name: Build status reporter and its required process owner
-        run: cargo build --locked -p revayat-scientific --bin revayat-scientific --bin revayat-process-owner
+      - name: Build standalone status reporter
+        run: cargo build --locked -p revayat-scientific --bin revayat-scientific
       - name: Publish pending job statuses
         env:
           GH_TOKEN: ${{ github.token }}
@@ -103,6 +103,12 @@ jobs:
         env:
           RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-D warnings -C target-feature=+crt-static' || '-D warnings' }}
         run: target/release/revayat-test-runner --tier portable --profile release --output execution/portable-release.json --timeout 1800
+      - name: Compare figure admission and verify identical output
+        if: runner.os == 'Linux'
+        env:
+          RUSTFLAGS: '-D warnings'
+          REVAYAT_BENCH_FIGURES: '1'
+        run: cargo test --locked --release -p revayat-scientific --lib images::preparation::tests::plain_preparation_matches_eager_reference -- --exact --nocapture --test-threads=1
       - name: Reclaim checksum-pinned Windows Poppler
         if: ${{ always() && runner.os == 'Windows' }}
         run: target/debug/revayat-scientific check-workflows cleanup-poppler
@@ -129,9 +135,6 @@ jobs:
           path: |
             target/release/revayat-scientific
             target/release/revayat-scientific.exe
-            target/release/revayat-process-owner
-            target/release/registry-authority.exe
-            target/release/revayat-quota-worker.exe
             dist/revayat-scientific.skill
   scientific:
     runs-on: ubuntu-latest
@@ -349,10 +352,30 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-      - name: Build status reporter and its required process owner
-        run: cargo build --locked -p revayat-scientific --bin revayat-scientific --bin revayat-process-owner
+      - name: Build standalone status reporter
+        run: cargo build --locked -p revayat-scientific --bin revayat-scientific
       - name: Publish every validation job outcome and enforce aggregate result
         env:
+          REVAYAT_PAGES: '1'
           GH_TOKEN: ${{ github.token }}
           CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: target/debug/revayat-scientific ci-status final
+      - name: Upload the status images for this run
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' && hashFiles('badge-site/ci.svg') != '' }}
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: badge-site
+  publish-badges:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+    needs: status-final
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

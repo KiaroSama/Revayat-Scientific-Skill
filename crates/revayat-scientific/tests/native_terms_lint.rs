@@ -389,6 +389,14 @@ fn test_live_root_entities_and_comment_only_waivers() {
     let p = d.path().join("doc.html");
     for (body, diagnostic) in [
         (
+            r#"<html lang="fa" dir="rtl">مجوز <span dir="ltr">Creative Commons Attribution 4.0</span></html>"#,
+            None,
+        ),
+        (
+            r#"<html lang="fa" dir="rtl"><span dir="ltr">Creative Commons services</span></html>"#,
+            Some("en-plural"),
+        ),
+        (
             "<html dir=\"rtl\" lang=\"fa\"><style>p{color:black}</style>متن</html>",
             None,
         ),

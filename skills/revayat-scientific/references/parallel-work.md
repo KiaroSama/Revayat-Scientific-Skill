@@ -4,6 +4,13 @@ Use the [six-stage workflow](multi-agent-workflow.md) for every translation.
 This protocol divides independent work within a stage for long jobs. It keeps
 canonical edits and stage handoffs under one coordinator.
 
+## Choose the working mode
+
+For each new book, establish consent before parallel translation or editing.
+Explain the token cost and the benefit of simultaneous work on independent
+chapters. When the user selects a solo run, keep the same ordered checks.
+Record whether each reading was independent or a self-review.
+
 ## Assign independent units
 
 The coordinating agent retains the inventory, canonical editable document,
@@ -17,8 +24,7 @@ Use the host's available subagent tools. Start with a small bounded batch, at mo
 two workers unless the user requests another limit or the coordinator identifies
 more independent work within host limits. State the chosen count and record it.
 Workers do not create further workers. Use the workflow's recorded fallback
-only when the host physically lacks subagent spawning. On a capable host, a
-failed or denied call leaves its assignment incomplete.
+for a solo run. An assignment that fails to start remains incomplete.
 
 Each assignment includes:
 
@@ -126,6 +132,16 @@ records assignments. Keep `coverage.tsv` as the source-to-target mapping.
    The coordinator assembles accepted shards in source order within each book,
    checks joins and terminology across the batch, and runs ordinary delivery
    verification for each book before publication.
+
+## Resume after intake or handoff repairs
+
+Keep the old replies. Extract the original in a separate working area and
+compare source order, literal spans, cross-references, footnotes and assets.
+A matching file hash alone cannot prove that the old extraction was complete.
+Carry forward only verified unchanged units. Generate fresh requests for
+changed units and renew their meaning, fluency, layout and render checks.
+Wait for a worker to stop before reusing any assigned path. Log rejected,
+cancelled and superseded replies alongside successful returns.
 
 ## Integrate and verify
 

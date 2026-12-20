@@ -346,16 +346,7 @@ fn test_payload_limit_refuses_before_any_target_mutation() {
 
     let binary = f.root.join("native-binary");
     fs::write(&binary, b"native payload").unwrap();
-    fs::write(
-        f.root.join(if cfg!(windows) {
-            "revayat-quota-worker.exe"
-        } else {
-            "revayat-process-owner"
-        }),
-        b"required companion",
-    )
-    .unwrap();
-    for index in 0..9995 {
+    for index in 0..9996 {
         fs::write(
             f.source
                 .join("references")
@@ -369,7 +360,7 @@ fn test_payload_limit_refuses_before_any_target_mutation() {
     fs::write(f.source.join("references/over-limit.md"), b"one more").unwrap();
     assert!(
         Payload::collect(&f.source, Some(&binary)).is_err(),
-        "native companions must count toward the complete payload file limit"
+        "the native executable must count toward the complete payload file limit"
     );
     assert_eq!(d::snapshot(&f.first).unwrap(), old);
 }
@@ -459,6 +450,28 @@ fn test_valid_bom_source_identity_is_supported() -> Result<()> {
     )?;
     f.install(std::slice::from_ref(&f.first), false)?;
     assert_payload(&f, &f.first);
+    Ok(())
+}
+#[test]
+fn skill_identity_requires_a_bounded_plain_file() -> Result<()> {
+    let f = Fixture::new();
+    let path = f.source.join("SKILL.md");
+    let mut exact = HEADER.as_bytes().to_vec();
+    exact.resize(128 * 1024, b'x');
+    fs::write(&path, &exact)?;
+    d::skill_identity(&f.source)?;
+    exact.push(b'x');
+    fs::write(&path, exact)?;
+    let error = d::skill_identity(&f.source).unwrap_err();
+    assert!(error.to_string().contains("at most 128 KiB"));
+
+    let plain = f.root.join("plain-skill.md");
+    fs::write(&plain, HEADER)?;
+    fs::remove_file(&path)?;
+    file_link(&plain, &path);
+    let error = d::skill_identity(&f.source).unwrap_err();
+    assert!(error.to_string().contains("linked skill identity refused"));
+    assert_eq!(fs::read_to_string(plain)?, HEADER);
     Ok(())
 }
 #[test]

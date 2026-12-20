@@ -584,14 +584,15 @@ fn test_native_html_resource_denial_preserves_previous_output() -> Result<()> {
     revayat_scientific::pdf::render_page(&f.output, 1, 110, &preview)?;
     if let Some(evidence) = std::env::var_os("SCIENTIFIC_EVIDENCE_DIR") {
         fs::create_dir_all(&evidence)?;
-        let destination = Path::new(&evidence).join("native-resource-denial.pdf");
-        anyhow::ensure!(
-            !revayat_scientific::identity::is_link(&destination)?,
-            "linked evidence output refused"
-        );
-        fs::copy(&f.output, destination)?;
-        fs::copy(&f.output, Path::new(&evidence).join("weasyprint.pdf"))?;
-        fs::copy(&preview, Path::new(&evidence).join("weasyprint-first.png"))?;
+        for (source, leaf) in [
+            (&f.output, "native-resource-denial.pdf"),
+            (&f.output, "weasyprint.pdf"),
+            (&preview, "weasyprint-first.png"),
+        ] {
+            let destination = Path::new(&evidence).join(leaf);
+            let mut file = fs::File::create_new(destination)?;
+            std::io::copy(&mut fs::File::open(source)?, &mut file)?;
+        }
     }
     let document = revayat_scientific::pdf::open_pdf(&f.output, false)?;
     let page = &revayat_scientific::pdf::geometry(&document)?[0];

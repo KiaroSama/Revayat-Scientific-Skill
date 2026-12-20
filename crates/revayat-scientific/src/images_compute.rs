@@ -59,17 +59,23 @@ fn boxes(length: u32) -> Option<[u32; 512]> {
     Some(bounds)
 }
 
-pub(super) fn convert(image: DynamicImage) -> (RgbImage, Option<RgbImage>) {
-    convert_with(image, compute_mode())
+pub(super) fn convert(image: DynamicImage, thumbnail_needed: bool) -> (RgbImage, Option<RgbImage>) {
+    convert_with(image, compute_mode(), thumbnail_needed)
 }
 
-fn convert_with(image: DynamicImage, mode: ComputeMode) -> (RgbImage, Option<RgbImage>) {
+fn convert_with(
+    image: DynamicImage,
+    mode: ComputeMode,
+    thumbnail_needed: bool,
+) -> (RgbImage, Option<RgbImage>) {
     let width = image.width();
     let height = image.height();
     // shortcut: avoid transfer and driver setup on small figures, recalibrate with hardware measurements.
     let eligible =
         mode == ComputeMode::Gpu && u64::from(width) * u64::from(height) >= MIN_GPU_PIXELS;
-    let thumbnail = eligible.then(|| boxes(width).zip(boxes(height))).flatten();
+    let thumbnail = (eligible && thumbnail_needed)
+        .then(|| boxes(width).zip(boxes(height)))
+        .flatten();
     match image {
         DynamicImage::ImageRgb8(rgb) if rgb.color_space() == Cicp::SRGB => {
             let preview = thumbnail
@@ -123,7 +129,7 @@ mod tests {
     fn cpu_compositing_preserves_integer_rounding() {
         let image =
             RgbaImage::from_raw(3, 1, vec![9, 1, 2, 0, 0, 1, 255, 128, 9, 6, 4, 255]).unwrap();
-        let (rgb, preview) = convert_with(DynamicImage::ImageRgba8(image), ComputeMode::Cpu);
+        let (rgb, preview) = convert_with(DynamicImage::ImageRgba8(image), ComputeMode::Cpu, true);
         assert_eq!(rgb.as_raw(), &[255, 255, 255, 127, 128, 255, 9, 6, 4]);
         assert!(preview.is_none());
     }
@@ -132,7 +138,16 @@ mod tests {
     #[test]
     fn cpu_mode_leaves_gpu_unprobed_on_eligible_images() {
         let image = RgbImage::new(1024, 1024);
-        let (_, preview) = convert_with(DynamicImage::ImageRgb8(image), ComputeMode::Cpu);
+        let (_, preview) = convert_with(DynamicImage::ImageRgb8(image), ComputeMode::Cpu, true);
+        assert!(preview.is_none());
+        assert!(opencl::unused());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn plain_srgb_preparation_avoids_gpu_without_thumbnail_work() {
+        let image = RgbImage::new(1024, 1024);
+        let (_, preview) = convert_with(DynamicImage::ImageRgb8(image), ComputeMode::Gpu, false);
         assert!(preview.is_none());
         assert!(opencl::unused());
     }

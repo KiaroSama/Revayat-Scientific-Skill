@@ -1,0 +1,117 @@
+//! Generate the two public status images from the exact workflow run.
+use super::ReportingIdentity;
+use anyhow::{Result, ensure};
+use serde_json::Value;
+use std::{fs, path::Path};
+
+fn measured<'a>(statuses: &'a [Value], id: &ReportingIdentity<'_>) -> Option<(&'a str, bool)> {
+    let url = format!(
+        "https://github.com/{}/actions/runs/{}",
+        id.repository, id.run_id
+    );
+    let row = statuses
+        .iter()
+        .find(|row| row["context"] == "coverage" && row["target_url"] == url)?;
+    let value = row["description"].as_str()?;
+    let number = value.strip_suffix('%')?;
+    let (integer, fraction) = number.split_once('.')?;
+    if !(1..=3).contains(&integer.len())
+        || fraction.len() != 2
+        || !integer
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+        || number.parse::<f64>().ok()? > 100.0
+    {
+        return None;
+    }
+    match row["state"].as_str()? {
+        "success" => Some((value, true)),
+        "failure" => Some((value, false)),
+        _ => None,
+    }
+}
+
+fn image(label: &str, value: &str, passed: bool, sha: &str) -> String {
+    let color = if passed { "168344" } else { "bc3139" };
+    let left = if label == "CI" { 30 } else { 68 };
+    let right = if value == "unavailable" { 83 } else { 59 };
+    let width = left + right;
+    let a = left / 2;
+    let b = left + right / 2;
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="20" role="img" aria-label="{label}: {value}">
+<title>{label}: {value}</title><desc>{sha}</desc>
+<path fill="#555" d="M0 0h{left}v20H0z"/><path fill="#{color}" d="M{left} 0h{right}v20H{left}z"/>
+<g fill="#fff" font-family="Verdana,Arial,sans-serif" font-size="11" text-anchor="middle">
+<text x="{a}" y="14">{label}</text><text x="{b}" y="14">{value}</text></g></svg>
+"##
+    )
+}
+
+pub(super) fn write(
+    out: &Path,
+    id: &ReportingIdentity<'_>,
+    state: &str,
+    statuses: &[Value],
+) -> Result<()> {
+    let (coverage, met) = measured(statuses, id).unwrap_or(("unavailable", false));
+    let passed = state == "success" && met;
+    fs::create_dir(out)?;
+    fs::write(
+        out.join("ci.svg"),
+        image(
+            "CI",
+            if passed { "passing" } else { "failing" },
+            passed,
+            id.sha,
+        ),
+    )?;
+    fs::write(
+        out.join("coverage.svg"),
+        image("coverage", coverage, met, id.sha),
+    )?;
+    ensure!(
+        state != "success" || met,
+        "successful CI requires matching passing coverage"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn badges_bind_the_measured_status_to_this_run() -> Result<()> {
+        let id = ReportingIdentity {
+            repository: "a/b",
+            sha: "1234",
+            run_id: 17,
+            attempt: 1,
+        };
+        let status = json!({"target_url":"https://github.com/a/b/actions/runs/17","context":"coverage","description":"87.73%","state":"success"});
+        let root = tempfile::tempdir()?;
+        let out = root.path().join("site");
+        write(&out, &id, "success", std::slice::from_ref(&status))?;
+        assert!(fs::read_to_string(out.join("ci.svg"))?.contains("CI: passing"));
+        let svg = fs::read_to_string(out.join("coverage.svg"))?;
+        assert!(svg.contains("coverage: 87.73%") && svg.contains("<desc>1234</desc>"));
+        for (key, bad) in [
+            ("target_url", "https://github.com/a/b/actions/runs/16"),
+            ("description", "101.00%"),
+            ("description", "<text/>%"),
+            ("state", "pending"),
+        ] {
+            let mut changed = status.clone();
+            changed[key] = json!(bad);
+            assert_eq!(measured(&[changed], &id), None);
+        }
+        let failed = root.path().join("failed");
+        write(&failed, &id, "failure", &[])?;
+        assert!(fs::read_to_string(failed.join("ci.svg"))?.contains("CI: failing"));
+        assert!(fs::read_to_string(failed.join("coverage.svg"))?.contains("coverage: unavailable"));
+        assert!(write(&root.path().join("missing"), &id, "success", &[]).is_err());
+        Ok(())
+    }
+}

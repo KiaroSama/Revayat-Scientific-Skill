@@ -84,7 +84,7 @@ impl ReleaseApi for GitHubRelease {
 }
 fn release_body() -> String {
     format!(
-        "Native Rust packages for Windows and Linux (x64 and arm64). Use `--compute cpu` for CPU-only processing or `--compute gpu` for eligible image operations with CPU fallback.\n\nCheck the project GPG fingerprint `{FINGERPRINT}` before importing the key.\n```text\ngpg --import release-signing-public-key.asc\ngpg --verify SHA256SUMS.asc SHA256SUMS\nsha256sum --check SHA256SUMS\n```\n\nEach ZIP has a detached signature and GitHub build provenance. Windows executables carry timestamped Authenticode signatures from a self-signed project certificate (SHA-256 `FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607`). Windows does not trust this certificate by default."
+        "Each Windows or Linux archive (x64 and arm64) ships one executable. Extract into a fresh directory when upgrading. The six-stage translation workflow includes separate Persian editing and rendered-page checks with Vazirmatn. Figure preparation skips unnecessary analysis for ordinary RGB images. Use `--compute cpu` for CPU-only processing or `--compute gpu` for eligible image operations with CPU fallback.\n\nCheck the project GPG fingerprint `{FINGERPRINT}` before importing the key.\n```text\ngpg --import release-signing-public-key.asc\ngpg --verify SHA256SUMS.asc SHA256SUMS\nsha256sum --check SHA256SUMS\n```\n\nEach ZIP has a detached signature and GitHub build provenance. Windows executables carry timestamped Authenticode signatures from a self-signed project certificate (SHA-256 `FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607`). Windows does not trust this certificate by default."
     )
 }
 fn asset_names(tag: &str) -> Vec<String> {

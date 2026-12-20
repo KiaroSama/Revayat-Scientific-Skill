@@ -66,11 +66,11 @@ pub fn validate_family_layout(root: &Path) -> Result<()> {
             "README.md#donate"
         };
         ensure!(
-            found[0][2].contains("/ci.yml?")
-                && found[1][2].contains("badge/dynamic/json?")
-                && found[1][2].contains("label=coverage")
+            &found[0][2] == "https://kiarosama.github.io/Revayat-Scientific-Skill/ci.svg"
+                && &found[1][2] == "https://kiarosama.github.io/Revayat-Scientific-Skill/coverage.svg"
+                && found[..2].iter().all(|b| &b[3] == "https://github.com/KiaroSama/Revayat-Scientific-Skill/actions/workflows/ci.yml")
                 && found[2][2].contains("/gitleaks.yml?")
-                && found.iter().all(|b| b[2].ends_with("style=flat-square")),
+                && found[2..].iter().all(|b| b[2].ends_with("style=flat-square")),
             "{name}: expected live CI, measured coverage and Gitleaks badges first"
         );
         ensure!(

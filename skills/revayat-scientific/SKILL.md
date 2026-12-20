@@ -3,7 +3,7 @@ name: revayat-scientific
 description: Translate scientific papers, theses, scholarly books and technical documentation from any source language into accurate Persian, with source-language review and natural scholarly register. Preserve claims, equations, citations, page dimensions and image fidelity; deliver editable sources and a verified PDF. Use for scientific Persian translation or review (فارسی).
 license: GPL-3.0-or-later
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, Task, Agent, AskUserQuestion
-metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.5.0","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
+metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.6.0","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
 ---
 
 # Revayat Scientific — scientific documents into Persian
@@ -20,13 +20,9 @@ Resolve once:
   records there, outside the installed skill.
 - `REVAYAT` — the native executable: `$SKILL_DIR/bin/revayat-scientific` on Unix,
   or `$SKILL_DIR/bin/revayat-scientific.exe` on Windows. For a source plugin checkout,
-  build with `cargo build --locked --release --workspace --bins` and resolve `target/release`.
-  Linux also requires executable `revayat-process-owner` beside it; Windows
-  packages require `revayat-quota-worker.exe`, the fixed native quota and kernel-control worker.
-  Keep each platform's files together from the same build and revision;
-  `cargo run --bin revayat-scientific` alone does not rebuild the sibling.
-  Missing/linked/nonregular companions are refused, not replaced with unowned spawning;
-  this is not a signed same-build/version compatibility check.
+  build with `cargo build --locked --release -p revayat-scientific --bin revayat-scientific`.
+  Use the resulting program under `target/release/`. Linux uses the same executable
+  for child supervision. Windows uses a Job Object. Neither needs a sibling binary.
 - `LEVEL` — `journal` for papers and theses; `system-docs` for technical books,
   tutorials and operational references. Carry the same value through all checks.
 - `OUTPUT` — the user's requested directory, otherwise `$HOME/Documents/books`.
@@ -48,7 +44,7 @@ restrictions; this rewrite's agent-run builds/tests/native validation are hosted
 Put `--compute cpu` or `--compute gpu` before the stage. Use the same option for
 every process in a batch. For example, `revayat-scientific --compute cpu figures
 --check figure.png` skips OpenCL. CPU mode disables Chromium hardware acceleration.
-The default GPU mode uses OpenCL on eligible large images and reports CPU fallback.
+The default GPU mode uses OpenCL for eligible large images and reports CPU fallback. Plain RGB preparation skips thumbnail statistics unless needed for dark-image review.
 Do not infer model placement or acceleration from the option alone.
 
 When `pdf images` reports a `soft_mask_preview`, inspect the white-backed PNG
@@ -137,9 +133,9 @@ Never change reported facts, numbers or status. Missing guidance follows the war
 Initialize the translation log before the first operation and record this check.
 
 Read the [six-stage translation workflow](references/multi-agent-workflow.md)
-before drafting. Every job uses its six ordered prompts and separate specialists.
+before drafting. Follow all six stages. Establish permission for delegation before assigning specialists.
 Record the actual mode and handoffs in `progress.md` and the translation log.
-If the host physically lacks subagent spawning, disclose that limitation and
+If the user requests a solo run or the host cannot spawn agents, disclose that and
 execute the same six prompts as separate passes. Failed or denied delegation on
 a capable host blocks that stage. For a book or batch, create
 `WORK/batch-manifest.json` and use the [long-document checkpoints](references/long-documents.md#book-checkpoints-and-assembly).
@@ -205,6 +201,11 @@ source languages, translation route, and sections, figures, tables, equations,
 notes and references to preserve. Record page/book geometry and original image
 pixels using [layout-and-images.md](references/layout-and-images.md).
 Continue only when the source is available and its structure is accounted for.
+
+For an external Poppler text sidecar use `pdftotext -layout -enc UTF-8`.
+Check columns, footnote marks and bullet glyphs against the PDF. If a byte
+sequence is invalid, re-extract into a new file. Do not silently drop characters
+or turn a damaged extraction into the glossary source.
 
 ## Step 3 — Set terminology and register
 
@@ -350,11 +351,16 @@ fluency edit for scientific meaning and log the guidance actually used.
 
 The reviewer reads a completed draft snapshot and returns located findings.
 The coordinator validates those findings for Stage 4 and records the actual
-reviewer, covered parts and unresolved source/target spans. A physically
-incapable host records `self-review`; a missing pass remains `unreviewed`.
+reviewer, covered parts and unresolved source/target spans. A solo run records
+`self-review`. A missing pass remains `unreviewed`.
 
 A part becomes `done` only after its required checks and reading passes. Keep
 unresolved questions visible in `progress.md`.
+
+Before accepting Persian prose, read it without the original. A reader should
+be able to identify the subject, method and result without reconstructing the
+English. Check the revised paragraph against the source again. Log changed
+claims and ambiguous phrases separately from layout defects.
 
 ## Step 7 — Finish typography and run the gate
 

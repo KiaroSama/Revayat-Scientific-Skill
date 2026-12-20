@@ -1,5 +1,7 @@
 //! Native CI status reporting. Every result comes from a verified Actions job;
 //! missing, cancelled, skipped and failed jobs never become aggregate success.
+#[path = "ci_badges.rs"]
+mod badges;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -231,7 +233,8 @@ pub fn job_results(jobs: &[Value], id: &ReportingIdentity<'_>) -> Result<BTreeMa
     let mut results = BTreeMap::new();
     for job in latest.values() {
         let name = job["name"].as_str().unwrap();
-        if ["status-pending", "status-final"].contains(&name) {
+        // The Pages deployment consumes the final status and cannot precede it.
+        if ["status-pending", "status-final", "publish-badges"].contains(&name) {
             continue;
         }
         if name == "prepare-artifacts" {
@@ -388,5 +391,18 @@ pub fn cli_status(args: &[String]) -> Result<i32> {
     };
     let mut api = GitHub::new(value("GH_TOKEN"))?;
     let state = publish(&mut api, &id, &args[0])?;
+    if args[0] == "final"
+        && value("GITHUB_REF") == "refs/heads/main"
+        && value("REVAYAT_PAGES") == "1"
+    {
+        let tip = api.get(&format!("repos/{repo}/git/ref/heads/main"))?;
+        ensure!(tip["object"]["sha"] == sha, "refusing stale Pages data");
+        let statuses = pages(
+            &mut api,
+            &format!("repos/{repo}/commits/{sha}/status"),
+            "statuses",
+        )?;
+        badges::write(std::path::Path::new("badge-site"), &id, &state, &statuses)?;
+    }
     Ok(i32::from(args[0] == "final" && state != "success"))
 }

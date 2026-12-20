@@ -129,7 +129,7 @@ impl Interactive {
         let descriptor: OwnedFd = guard.into();
         let mut command = Command::new(owner);
         command
-            .arg("--internal-owner-v1")
+            .arg(super::PRIVATE_MODE)
             .stdin(Stdio::from(descriptor))
             .stdout(Stdio::null())
             .stderr(if interactive {
@@ -138,9 +138,7 @@ impl Interactive {
                 Stdio::null()
             })
             .process_group(0);
-        let child = command
-            .spawn()
-            .context("cannot start Unix runtime companion")?;
+        let child = command.spawn().context("cannot start Unix process owner")?;
         drop(command);
         let mut result = Self {
             child,

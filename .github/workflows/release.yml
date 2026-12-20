@@ -5,7 +5,7 @@ on:
       tag:
         description: Release tag
         required: true
-        default: '2.5'
+        default: '2.6'
         type: string
 permissions:
   contents: read
@@ -40,17 +40,15 @@ jobs:
           cache: false
       - name: Build host packaging helper
         run: cargo build --locked --release -p revayat-scientific --bin revayat-scientific
-      - name: Build host process owner for bounded packaging Git probes
-        run: cargo build --locked --release -p revayat-scientific --bin revayat-process-owner
       - name: Require successful CI and Gitleaks for the current main revision
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
         run: target/release/revayat-scientific release-bundle check
-      - name: Build target binaries
+      - name: Build standalone target executable
         env:
           CARGO_BUILD_TARGET: ${{ matrix.target }}
-        run: cargo build --locked --release -p revayat-scientific --bins
+        run: cargo build --locked --release -p revayat-scientific --bin revayat-scientific
       - name: Sign Windows payloads and verify timestamp and tamper rejection
         if: runner.os == 'Windows'
         env:
@@ -96,8 +94,8 @@ jobs:
           path: release-assets
           merge-multiple: true
           digest-mismatch: error
-      - name: Build signing helper and its process owner
-        run: cargo build --locked --release -p revayat-scientific --bin revayat-scientific --bin revayat-process-owner
+      - name: Build standalone signing helper
+        run: cargo build --locked --release -p revayat-scientific --bin revayat-scientific
       - name: Recheck the release revision before signing
         env:
           GH_TOKEN: ${{ github.token }}

@@ -267,6 +267,22 @@ fn run_owned(cli: &Cli) -> Result<i32> {
 }
 
 fn main() {
+    #[cfg(unix)]
+    {
+        use revayat::runtime::owner;
+        let mut args = std::env::args_os().skip(1);
+        if args
+            .next()
+            .is_some_and(|argument| argument == owner::PRIVATE_MODE)
+        {
+            if args.next().is_none() && owner::cli().is_ok() {
+                std::process::exit(0);
+            }
+            eprintln!("revayat-scientific owner protocol or cleanup failed");
+            std::process::exit(2);
+        }
+        owner::use_current_executable();
+    }
     let code = match run(parse_cli()) {
         Ok(code) => code,
         Err(error) => {

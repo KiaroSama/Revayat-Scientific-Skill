@@ -8,6 +8,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs,
     io::{Cursor, Read, Write},
     path::{Path, PathBuf},
@@ -168,8 +169,8 @@ fn remove_exif_orientation(data: &mut [u8]) -> Result<bool> {
         Ok(count > 0 || has_next)
     }
 }
-fn load(source: &Path) -> Result<Raster> {
-    load_observed(source, |_| Ok(()))
+fn load(source: &Path, thumbnail_needed: bool) -> Result<Raster> {
+    load_observed(source, thumbnail_needed, |_| Ok(()))
 }
 
 #[derive(Clone, Copy)]
@@ -180,6 +181,7 @@ enum LoadBoundary {
 
 fn load_observed(
     source: &Path,
+    thumbnail_needed: bool,
     mut observe: impl FnMut(LoadBoundary) -> Result<()>,
 ) -> Result<Raster> {
     plain_path(source)?;
@@ -375,7 +377,7 @@ fn load_observed(
     }
     let mut decoded = DynamicImage::from_decoder(decoder)?;
     decoded.apply_orientation(orientation);
-    let (pixels, thumbnail) = compute::convert(decoded);
+    let (pixels, thumbnail) = compute::convert(decoded, thumbnail_needed);
     ensure!(
         before == identity::file_identity(source, Some(MAX_IMAGE_BYTES))?,
         "image changed while decoding"
@@ -413,7 +415,7 @@ mod read_tests {
         let modified = fs::metadata(&source).unwrap().modified().unwrap();
         let mut changed = false;
         let mut restored = false;
-        let result = load_observed(&source, |boundary| {
+        let result = load_observed(&source, true, |boundary| {
             match boundary {
                 LoadBoundary::BeforeRead => {
                     fs::write(&source, &foreign)?;
@@ -440,7 +442,7 @@ mod read_tests {
             "foreign pixels were paired with the restored source fingerprint"
         );
         assert!(
-            load(&source).is_ok(),
+            load(&source, true).is_ok(),
             "unchanged admitted image must still decode"
         );
     }
@@ -468,7 +470,7 @@ fn stats(raster: &Raster) -> (f64, f64) {
     (sum as f64 / (3. * n), black as f64 / n)
 }
 pub fn inspect(source: &Path) -> Result<Inspection> {
-    let raster = load(source)?;
+    let raster = load(source, true)?;
     let (mean, black_fraction) = stats(&raster);
     let dark = mean < 120. && black_fraction >= 0.5;
     let reviewed = dark && reviewed_dark_original(source)?;
@@ -509,9 +511,9 @@ impl Write for EncodedPng {
 }
 
 fn write_png(raster: &Raster, destination: &Path, invert: bool) -> Result<identity::Fingerprint> {
-    let mut pixels = raster.pixels.clone();
+    let mut pixels = Cow::Borrowed(&raster.pixels);
     if invert {
-        image::imageops::invert(&mut pixels);
+        image::imageops::invert(pixels.to_mut());
     }
     let mut info = png::Info::with_size(pixels.width(), pixels.height());
     info.color_type = png::ColorType::Rgb;
@@ -541,7 +543,7 @@ fn write_png(raster: &Raster, destination: &Path, invert: bool) -> Result<identi
     };
     let check = image::open(destination)?.to_rgb8();
     ensure!(
-        check == pixels,
+        &check == pixels.as_ref(),
         "staged PNG failed decoded-pixel validation"
     );
     let reader = png::Decoder::new(Cursor::new(fs::read(destination)?)).read_info()?;

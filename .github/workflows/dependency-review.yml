@@ -18,8 +18,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
-      - name: Build the base resolver and owned process companion
-        run: cargo build --locked -p revayat-scientific --bin revayat-scientific --bin revayat-process-owner
+      - name: Build standalone base resolver
+        run: cargo build --locked -p revayat-scientific --bin revayat-scientific
       - name: Require an explicit base commit
         id: base
         env:

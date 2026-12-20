@@ -1,6 +1,6 @@
 # Native PDF output
 
-Use the native Rust executable for readiness, source lint, rendering and verification. An installed skill has `bin/revayat-scientific` (`.exe` on Windows). A source checkout builds with `cargo build --locked --release --workspace --bins`; use the resulting executable or `cargo run --locked --release --bin revayat-scientific --`.
+Use the native Rust executable for readiness, source lint, rendering and verification. An installed skill has `bin/revayat-scientific` (`.exe` on Windows). A source checkout builds with `cargo build --locked --release -p revayat-scientific --bin revayat-scientific`; use the resulting executable or `cargo run --locked --release --bin revayat-scientific --`.
 
 ```console
 revayat-scientific doctor
@@ -65,3 +65,16 @@ revayat-scientific pages delivery/full.pdf delivery/excerpt.pdf 1-20
 ```
 
 Page extraction uses the same native PDF admission policy as other transformations. It is not a workaround for signatures, unsupported structures or failed source checks. See [PDF processing](pdf-processing.md), [RTL and bidi](rtl-bidi.md), [build integrity](build-integrity.md) and [review](review.md).
+
+
+## Persian delivery checks
+
+Declare the bundled regular and bold Vazirmatn files with local `@font-face`
+rules and explicit weights. Include print styles. Keep the fonts and extracted
+image paths relative to the editable file after moving between stages. Inspect
+the PDF font inventory and the rendered glyphs. Check headings, captions,
+footnotes, reference labels and mixed-script runs, not just body text.
+For a literal license name such as Creative Commons, isolate only that name
+as a source identity. Never exempt the surrounding Persian paragraph.
+Compare unique link destinations with the source, allowing multiple link
+rectangles for one URL when a line wraps.

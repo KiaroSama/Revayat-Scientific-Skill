@@ -461,6 +461,7 @@ fn artifact_preparation_is_opt_in_and_never_substitutes_for_validation() {
             job["if"].as_str(),
             match name.as_str() {
                 "behavior-aggregate" | "status-final" => Some("${{ always() && !cancelled() }}"),
+                "publish-badges" => Some("${{ !cancelled() && github.ref == 'refs/heads/main' }}"),
                 _ => None,
             },
             "{name}"
@@ -527,7 +528,7 @@ fn artifact_preparation_is_opt_in_and_never_substitutes_for_validation() {
 }
 
 #[test]
-fn runtime_consumers_build_the_unix_companion_before_first_use() {
+fn runtime_consumers_build_the_cli_and_publish_only_standalone_artifacts() {
     for (filename, job) in [
         ("ci", "quality"),
         ("ci", "status-pending"),
@@ -548,7 +549,7 @@ fn runtime_consumers_build_the_unix_companion_before_first_use() {
             .position(|run| {
                 run.starts_with("cargo build --locked")
                     && (run.contains("--workspace --bins")
-                        || run.contains("--bin revayat-process-owner"))
+                        || run.contains("--bin revayat-scientific"))
             })
             .unwrap();
         let first_consumer = commands
@@ -560,12 +561,28 @@ fn runtime_consumers_build_the_unix_companion_before_first_use() {
     let source = fs::read_to_string(root().join(".github/workflows/ci.yml")).unwrap();
     let workflow: serde_json::Value = serde_saphyr::from_str(&source).unwrap();
     let steps = workflow["jobs"]["portable"]["steps"].as_array().unwrap();
+    let paths = steps
+        .iter()
+        .filter_map(|s| s["with"]["path"].as_str())
+        .find(|paths| paths.contains("dist/revayat-scientific.skill"))
+        .unwrap();
+    assert_eq!(
+        paths.lines().collect::<Vec<_>>(),
+        [
+            "target/release/revayat-scientific",
+            "target/release/revayat-scientific.exe",
+            "dist/revayat-scientific.skill"
+        ]
+    );
+    assert_eq!(workflow["jobs"]["publish-badges"]["needs"], "status-final");
+    assert_eq!(
+        workflow["jobs"]["publish-badges"]["permissions"]["pages"],
+        "write"
+    );
     assert!(
-        steps.iter().any(
-            |step| step["with"]["path"].as_str().is_some_and(|paths| paths
-                .lines()
-                .any(|path| path == "target/release/revayat-process-owner"))
-        )
+        steps
+            .iter()
+            .any(|s| s["env"]["REVAYAT_BENCH_FIGURES"] == "1")
     );
 }
 

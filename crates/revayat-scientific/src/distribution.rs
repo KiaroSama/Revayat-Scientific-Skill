@@ -37,8 +37,11 @@ pub struct Payload {
     pub files: Vec<PayloadFile>,
 }
 pub fn skill_identity(path: &Path) -> Result<()> {
-    let bytes = fs::read(path.join("SKILL.md"))?;
-    ensure!(bytes.len() <= 128 * 1024, "skill identity exceeds 128 KiB");
+    let path = path.join("SKILL.md");
+    ensure!(!is_link(&path)?, "linked skill identity refused");
+    let bytes = crate::resource::bounded_read(&path, 128 * 1024)
+        .context("skill identity requires a regular file of at most 128 KiB")?;
+    ensure!(!is_link(&path)?, "linked skill identity refused");
     let decoded = std::str::from_utf8(&bytes)?;
     let text = decoded
         .strip_prefix('\u{feff}')
@@ -96,6 +99,12 @@ impl Payload {
     fn collect_platform(source: &Path, binary: Option<&Path>, windows: bool) -> Result<Self> {
         let source = directory_path(source)?;
         skill_identity(&source)?;
+        let executable = if windows {
+            "revayat-scientific.exe"
+        } else {
+            NAME
+        };
+        let binary_member = PathBuf::from("bin").join(executable);
         let mut pending = vec![source.clone()];
         let mut files = Vec::new();
         let mut total = 0;
@@ -143,7 +152,7 @@ impl Payload {
                     || ["references", "assets", "agents", "bin"]
                         .iter()
                         .any(|name| top == *name);
-                if binary.is_some() && top == "bin" {
+                if top == "bin" && (binary.is_some() || relative != binary_member) {
                     continue;
                 }
                 let extension = path.extension().unwrap_or_default().to_string_lossy();
@@ -168,43 +177,21 @@ impl Payload {
             }
         }
         if let Some(binary) = binary {
-            let name = if windows {
-                "revayat-scientific.exe"
-            } else {
-                "revayat-scientific"
-            };
-            let companion = if windows {
-                "revayat-quota-worker.exe"
-            } else {
-                "revayat-process-owner"
-            };
-            let executables = [
-                (binary.to_owned(), name),
-                (
-                    binary
-                        .parent()
-                        .context("distribution executable lacks parent")?
-                        .join(companion),
-                    companion,
-                ),
-            ];
-            for (path, name) in executables {
-                ensure!(
-                    !is_link(&path)? && path.is_file(),
-                    "distribution executable and required companion must be real files"
-                );
-                let fingerprint = file_identity(&path, Some(MAX_PAYLOAD_BYTES))?;
-                total += fingerprint.size;
-                ensure!(
-                    total <= MAX_PAYLOAD_BYTES && files.len() < 10_000,
-                    "payload exceeds 64 MiB or 10000 files"
-                );
-                files.push(PayloadFile {
-                    source: path,
-                    relative: PathBuf::from("bin").join(name),
-                    fingerprint,
-                });
-            }
+            ensure!(
+                !is_link(binary)? && binary.is_file(),
+                "distribution executable must be a real file"
+            );
+            let fingerprint = file_identity(binary, Some(MAX_PAYLOAD_BYTES))?;
+            total += fingerprint.size;
+            ensure!(
+                total <= MAX_PAYLOAD_BYTES && files.len() < 10_000,
+                "payload exceeds 64 MiB or 10000 files"
+            );
+            files.push(PayloadFile {
+                source: binary.to_owned(),
+                relative: binary_member,
+                fingerprint,
+            });
         }
         let mut names = HashSet::new();
         ensure!(

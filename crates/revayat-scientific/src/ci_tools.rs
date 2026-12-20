@@ -203,6 +203,36 @@ pub fn actionlint_source(filename: &str, source: &str) -> Result<String> {
     );
     Ok(result)
 }
+fn local_workflow(root: &Path, reference: &str) -> Result<serde_json::Value> {
+    let name = reference
+        .strip_prefix(".github/workflows/")
+        .context("unsupported local workflow reference")?;
+    let stem = name
+        .strip_suffix(".yml")
+        .or_else(|| name.strip_suffix(".yaml"))
+        .context("local workflow must be YAML")?;
+    ensure!(
+        !stem.is_empty()
+            && !stem.starts_with('.')
+            && !stem.contains("..")
+            && stem
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "unsupported local workflow filename"
+    );
+    let mut path = root.to_owned();
+    for part in [".github", "workflows", name] {
+        path.push(part);
+        ensure!(
+            !crate::identity::is_link(&path)?,
+            "linked local workflow path"
+        );
+    }
+    ensure!(path.is_file(), "local workflow must be a file");
+    let bytes = crate::resource::bounded_read(&path, 1024 * 1024)?;
+    Ok(serde_saphyr::from_str(std::str::from_utf8(&bytes)?)?)
+}
+
 pub fn validate_workflow_contract(root: &Path, filename: &str, source: &str) -> Result<()> {
     let source = actionlint_source(filename, source)?;
     let value: serde_json::Value = serde_saphyr::from_str(&source)?;
@@ -213,14 +243,7 @@ pub fn validate_workflow_contract(root: &Path, filename: &str, source: &str) -> 
     for job in jobs.values() {
         if let Some(reference) = job["uses"].as_str() {
             if let Some(local) = reference.strip_prefix("./") {
-                ensure!(
-                    local.starts_with(".github/workflows/")
-                        && !local.contains("..")
-                        && !local.contains('@'),
-                    "unsupported local workflow reference"
-                );
-                let callee: serde_json::Value =
-                    serde_saphyr::from_str(&fs::read_to_string(root.join(local))?)?;
+                let callee = local_workflow(root, local)?;
                 if let Some(inputs) = callee["on"]["workflow_call"]["inputs"].as_object() {
                     for (name, input) in inputs {
                         if input["required"].as_bool() == Some(true) {
@@ -340,4 +363,42 @@ fn require_sha(value: &str) -> Result<()> {
         "dependency review requires a full base commit SHA"
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod workflow_path_tests {
+    use super::*;
+
+    #[test]
+    fn local_callees_are_direct_bounded_yaml_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path().join(".github/workflows");
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("check.yml");
+        fs::write(&path, "name: check\n")?;
+        assert_eq!(
+            local_workflow(temp.path(), ".github/workflows/check.yml")?["name"],
+            "check"
+        );
+        for name in [
+            "../check.yml",
+            "inner/check.yml",
+            "check.yml:extra",
+            r"..\check.yml",
+            "check.txt",
+            "x@main.yml",
+        ] {
+            assert!(local_workflow(temp.path(), &format!(".github/workflows/{name}")).is_err());
+        }
+        fs::write(&path, vec![b'x'; 1024 * 1024 + 1])?;
+        assert!(local_workflow(temp.path(), ".github/workflows/check.yml").is_err());
+        #[cfg(unix)]
+        {
+            let elsewhere = temp.path().join("external.yml");
+            fs::write(&elsewhere, "name: outside\n")?;
+            std::os::unix::fs::symlink(elsewhere, dir.join("link.yml"))?;
+            assert!(local_workflow(temp.path(), ".github/workflows/link.yml").is_err());
+        }
+        Ok(())
+    }
 }

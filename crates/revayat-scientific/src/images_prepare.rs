@@ -1,5 +1,5 @@
 //! Figure-batch admission, original backups and checked publication.
-use super::{EXTENSIONS, MAX_IMAGE_BYTES, load, plain_path, stats, write_png};
+use super::{EXTENSIONS, MAX_IMAGE_BYTES, Raster, load, plain_path, stats, write_png};
 use crate::{identity, publication};
 use anyhow::{Context, Result, ensure};
 use image::metadata::Orientation;
@@ -132,6 +132,16 @@ fn verify_final_batch(
 pub fn prepare(paths: &[PathBuf], invert_dark: bool) -> Result<usize> {
     prepare_observed(paths, invert_dark, |_, _| Ok(()))
 }
+
+fn load_for_preparation(source: &Path, invert_dark: bool) -> Result<(Raster, bool)> {
+    let raster = load(source, invert_dark)?;
+    let invert = invert_dark && {
+        let (mean, black) = stats(&raster);
+        mean < 120. && black >= 0.5
+    };
+    Ok((raster, invert))
+}
+
 pub fn prepare_observed(
     paths: &[PathBuf],
     invert_dark: bool,
@@ -149,10 +159,8 @@ pub fn prepare_observed(
         let in_place = source
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("png"));
-        let raster = load(source)?;
+        let (raster, invert) = load_for_preparation(source, invert_dark)?;
         inputs.insert(source.clone(), Some(raster.source.clone()));
-        let (mean, black) = stats(&raster);
-        let invert = invert_dark && mean < 120. && black >= 0.5;
         if in_place
             && !invert
             && !raster.alpha
@@ -328,4 +336,84 @@ pub fn prepare_observed(
         )?;
     }
     Ok(plan.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    fn plain_preparation_matches_eager_reference() -> Result<()> {
+        let measure = std::env::var("REVAYAT_BENCH_FIGURES").as_deref() == Ok("1");
+        let layout = if measure { (4096, 3072) } else { (96, 72) };
+        let fixture = tempfile::Builder::new()
+            .prefix(".revayat-image-check-")
+            .tempdir_in(std::env::current_dir()?)?;
+        let source = fixture.path().join("source.png");
+        image::RgbImage::from_fn(layout.0, layout.1, |x, y| {
+            let block = ((x / 16 + y / 12) % 22) as u8;
+            image::Rgb([180 + block, 200 + block, 230 + block])
+        })
+        .save(&source)?;
+        let eager = || -> Result<_> {
+            let raster = load(&source, true)?;
+            // The prior prepare path computed these statistics even without inversion.
+            black_box(stats(&raster));
+            Ok((raster, false))
+        };
+        let optimized = || load_for_preparation(&source, false);
+        let check = |(old, old_invert): &(Raster, bool), (new, new_invert): &(Raster, bool)| {
+            assert_eq!(old.pixels.as_raw().len(), new.pixels.as_raw().len());
+            assert!(
+                old.pixels.as_raw() == new.pixels.as_raw(),
+                "decoded RGB changed"
+            );
+            assert_eq!(old.pixels.dimensions(), new.pixels.dimensions());
+            assert_eq!(old_invert, new_invert);
+            assert!(old.source.same_bytes_and_mode(&new.source));
+            assert!(new.thumbnail.is_none());
+        };
+        let baseline = eager()?;
+        let optimized_initial = optimized()?;
+        check(&baseline, &optimized_initial);
+
+        let old_png = fixture.path().join("old.png");
+        let new_png = fixture.path().join("new.png");
+        write_png(&baseline.0, &old_png, baseline.1)?;
+        write_png(&optimized_initial.0, &new_png, optimized_initial.1)?;
+        assert_eq!(fs::read(old_png)?, fs::read(new_png)?);
+        drop((baseline, optimized_initial));
+        let dark = fixture.path().join("dark.png");
+        image::RgbImage::from_pixel(7, 5, image::Rgb([1, 2, 3])).save(&dark)?;
+        assert!(!load_for_preparation(&dark, false)?.1);
+        assert!(load_for_preparation(&dark, true)?.1);
+
+        if measure {
+            let timed = |operation: &dyn Fn() -> Result<(Raster, bool)>| -> Result<_> {
+                let start = Instant::now();
+                let output = operation()?;
+                Ok((output, start.elapsed().as_micros()))
+            };
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            for run in 0..7 {
+                let ((old, old_time), (new, new_time)) = if run % 2 == 0 {
+                    (timed(&eager)?, timed(&optimized)?)
+                } else {
+                    let new = timed(&optimized)?;
+                    (timed(&eager)?, new)
+                };
+                check(&old, &new);
+                before.push(old_time);
+                after.push(new_time);
+            }
+            before.sort_unstable();
+            after.sort_unstable();
+            println!(
+                "figure-admission {}x{} byte-parity=true baseline_us={before:?} optimized_us={after:?} baseline_median_us={} optimized_median_us={}",
+                layout.0, layout.1, before[3], after[3]
+            );
+        }
+        Ok(())
+    }
 }

@@ -254,14 +254,6 @@ mod tests {
         fs::write(source.join("references/miss.md"), b"sample reference")?;
         let binary = root.join("native-binary");
         fs::write(&binary, b"synthetic native executable")?;
-        fs::write(
-            root.join(if target.contains("windows") {
-                "revayat-quota-worker.exe"
-            } else {
-                "revayat-process-owner"
-            }),
-            b"synthetic native companion",
-        )?;
         let payload = Payload::collect_for_target(&source, &binary, target)?;
         let path = root.join("bundle.skill");
         let mut archive = zip::ZipWriter::new(File::create(&path)?);

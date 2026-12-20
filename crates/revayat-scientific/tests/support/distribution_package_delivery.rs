@@ -2,10 +2,11 @@
 include!("distribution_package_commands.rs");
 include!("distribution_package_acl.rs");
 #[cfg(windows)]
-fn assert_quota_companion_layout(executable: &Path, directory: &Path) -> Result<()> {
-    let worker = executable.parent().unwrap().join("revayat-quota-worker.exe");
-    assert_eq!(fs::read(&worker)?, fs::read(env!("CARGO_BIN_EXE_revayat-quota-worker"))?);
-    let refused = delivery_command(&worker, directory, &["--arbitrary-program"], None)?;
+#[test]
+fn development_quota_worker_remains_fixed_purpose() -> Result<()> {
+    let f = Fixture::new();
+    let worker = Path::new(env!("CARGO_BIN_EXE_revayat-quota-worker"));
+    let refused = delivery_command(worker, &f.root, &["--arbitrary-program"], None)?;
     assert!(!refused.success());
     assert!(refused.stdout.is_empty());
     let expected: &[u8] = if cfg!(target_arch = "x86_64") { b"WINDOWS_QUOTA_FAILURE phase=native kind=control_or_cleanup\n" } else { b"Native quota controls require Windows x64.\n" };
@@ -36,6 +37,9 @@ fn test_metadata_and_references() -> Result<()> {
     ]);
     assert_eq!(workflow.matches("\n```text\n").count(), stages.len());
     assert_eq!(workflow.matches("Exit gate:").count(), stages.len());
+    assert_eq!(workflow.matches("**Role prompt**").count(), stages.len());
+    assert!(workflow.contains("Vazirmatn") && workflow.contains("self-review"));
+    assert!(workflow.contains("Revayat Novel") && !workflow.contains("revayat-novel batch"));
     let root_plugin: serde_json::Value = serde_json::from_slice(&fs::read(root.join("plugin.json"))?)?;
     for name in [
         "plugin.json",
@@ -183,10 +187,13 @@ fn test_install_launchers_replacement_and_logs() -> Result<()> {
     assert!(output.success());
     assert_eq!(std::str::from_utf8(&output.stdout)?.trim(), concat!("revayat-scientific ", env!("CARGO_PKG_VERSION")));
     assert!(target.join("LICENSE").is_file());
-    #[cfg(unix)]
-    assert_companion_layout(&executable, &f.root)?;
-    #[cfg(windows)]
-    assert_quota_companion_layout(&executable, &f.root)?;
+    assert_single_executable(&executable, &f.root)?;
+    let legacy = Path::new("bin").join(if cfg!(windows) {
+        "revayat-quota-worker.exe"
+    } else {
+        "revayat-process-owner"
+    });
+    fs::write(target.join(&legacy), b"previous installed companion")?;
     fs::write(target.join("local-note.txt"), b"preserve on replacement")?;
     let refused = delivery_command(binary, &f.root,
         &["install", "--dest", target.to_str().unwrap()], Some(&f.repo))?;
@@ -198,6 +205,12 @@ fn test_install_launchers_replacement_and_logs() -> Result<()> {
     let backups = fs::read_dir(f.root.join("skill-backups"))?.collect::<std::io::Result<Vec<_>>>()?;
     assert_eq!(backups.len(), 1);
     assert_eq!(fs::read(backups[0].path().join("local-note.txt"))?, b"preserve on replacement");
+    assert_eq!(
+        fs::read(backups[0].path().join(&legacy))?,
+        b"previous installed companion"
+    );
+    assert_single_executable(&executable, &f.root)?;
+    assert!(!target.join(&legacy).exists());
     for _ in 0..2 {
         let help = delivery_command(&executable, &f.root, &["build", "--help"], None)?;
         assert!(help.success());
@@ -281,31 +294,30 @@ fn payload_collection_excludes_case_variants_before_publication() -> Result<()> 
 fn test_archive_is_self_contained() -> Result<()> {
     let (f, excluded) = payload_exclusion_fixture()?;
     let binary = f.root.join("native-binary");
-    fs::write(&binary, b"synthetic executable payload")?;
     let target = f.repo.join("bundle.skill");
     #[cfg(any(unix, windows))]
     {
         let error = d::package(&f.source, &f.repo, &target, Some(&binary)).unwrap_err();
-        assert!(error.to_string().contains("required companion"));
+        assert!(error.to_string().contains("distribution executable must be a real file"));
         assert!(!target.exists());
         fs::write(&target, b"approved previous archive")?;
         assert!(d::package(&f.source, &f.repo, &target, Some(&binary)).is_err());
         assert_eq!(fs::read(&target)?, b"approved previous archive");
         fs::remove_file(&target)?;
-        let companion = f.root.join(if cfg!(windows) { "revayat-quota-worker.exe" } else { "revayat-process-owner" });
-        let outside = f.root.join("foreign-owner");
-        fs::write(&outside, b"unrelated owner bytes")?;
-        link(&outside, &companion);
+        let outside = f.root.join("unrelated-directory");
+        fs::create_dir(&outside)?;
+        fs::write(outside.join("kept"), b"unrelated bytes")?;
+        link(&outside.join("kept"), &binary);
         assert!(d::package(&f.source, &f.repo, &target, Some(&binary)).is_err());
-        assert_eq!(fs::read(&outside)?, b"unrelated owner bytes");
+        assert_eq!(fs::read(outside.join("kept"))?, b"unrelated bytes");
         assert!(!target.exists());
-        fs::remove_file(&companion)?;
-        fs::create_dir(&companion)?;
+        fs::remove_file(&binary)?;
+        fs::create_dir(&binary)?;
         assert!(d::package(&f.source, &f.repo, &target, Some(&binary)).is_err());
         assert!(!target.exists());
-        fs::remove_dir(&companion)?;
-        fs::write(companion, b"synthetic owner payload")?;
+        fs::remove_dir(&binary)?;
     }
+    fs::write(&binary, b"synthetic executable payload")?;
     d::package(&f.source, &f.repo, &target, Some(&binary))?;
     let mut archive = zip::ZipArchive::new(fs::File::open(target)?)?;
     for relative in excluded {
@@ -329,15 +341,9 @@ fn test_archive_is_self_contained() -> Result<()> {
     file.read_to_end(&mut bytes)?;
     assert_eq!(bytes, b"synthetic executable payload");
     drop(file);
-    #[cfg(any(unix, windows))]
-    {
-        let companion = if cfg!(windows) { "revayat-quota-worker.exe" } else { "revayat-process-owner" };
-        let mut file = archive.by_name(&format!("{NAME}/bin/{companion}"))?;
-        assert_eq!(file.unix_mode().unwrap() & 0o777, 0o755);
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        assert_eq!(bytes, b"synthetic owner payload");
-    }
+    let prefix = format!("{NAME}/bin/");
+    let names = archive.file_names().collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(names.iter().filter(|path| path.starts_with(&prefix)).count(), 1);
     let actual = f.repo.join("actual.skill");
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent().unwrap().parent().unwrap().canonicalize()?;
@@ -373,10 +379,7 @@ fn test_archive_is_self_contained() -> Result<()> {
         }
     }
     let executable = extracted.join(NAME).join("bin").join(if cfg!(windows) { "revayat-scientific.exe" } else { "revayat-scientific" });
-    #[cfg(unix)]
-    assert_companion_layout(&executable, &f.root)?;
-    #[cfg(windows)]
-    assert_quota_companion_layout(&executable, &f.root)?;
+    assert_single_executable(&executable, &f.root)?;
     let fixtures = repository.join("tests/fixtures");
     let document = fixtures.join("journal.tex");
     let terms = fixtures.join("terms-empty.tsv");

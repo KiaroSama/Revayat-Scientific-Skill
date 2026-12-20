@@ -131,9 +131,12 @@ pub(super) fn sign() -> Result<()> {
         ],
         "temporary certificate trust",
     )?;
-    let signed = ["revayat-scientific.exe", "revayat-quota-worker.exe"]
-        .iter()
-        .try_for_each(|name| sign_payload(&tool, &key, &bin.join(name), directory.path()));
+    let signed = sign_payload(
+        &tool,
+        &key,
+        &bin.join("revayat-scientific.exe"),
+        directory.path(),
+    );
     let removed = checked(
         certutil,
         &["-delstore", "Root", SIGNER],

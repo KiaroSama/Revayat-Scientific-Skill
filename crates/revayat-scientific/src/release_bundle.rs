@@ -130,14 +130,13 @@ fn stage(target: Option<String>, tag: String, output_dir: &Path) -> Result<()> {
     ensure!(supported, "unsupported release target");
     let root = crate::distribution::repository_root()?;
     let windows = target.contains("windows");
-    let (name, companion) = if windows {
-        ("revayat-scientific.exe", "revayat-quota-worker.exe")
+    let name = if windows {
+        "revayat-scientific.exe"
     } else {
-        ("revayat-scientific", "revayat-process-owner")
+        "revayat-scientific"
     };
     let binary = root.join("target").join(&target).join("release").join(name);
     brand::verify(&binary, windows)?;
-    brand::verify(&binary.with_file_name(companion), windows)?;
     crate::distribution::package_for_target(
         &root.join("skills/revayat-scientific"),
         &root,

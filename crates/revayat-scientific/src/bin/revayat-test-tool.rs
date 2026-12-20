@@ -10,9 +10,45 @@ use std::{
 #[cfg(windows)]
 #[path = "test_tool/opc.rs"]
 mod opc;
+fn fixture_state(executable: &Path, locator: &str) -> io::Result<std::path::PathBuf> {
+    let root = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("missing fixture parent"))?
+        .canonicalize()?;
+    for name in ["docker-state", "daemon"] {
+        let path = root.join(name);
+        let endpoint = url::Url::from_file_path(&path)
+            .map_err(|_| io::Error::other("invalid fixture endpoint"))?
+            .to_string()
+            .replacen("file:", "unix:", 1);
+        if locator == endpoint && fs::symlink_metadata(&path)?.file_type().is_dir() {
+            return Ok(path);
+        }
+    }
+    Err(io::Error::other("endpoint outside the fixture"))
+}
+
+fn raster_program(path: &Path) -> io::Result<std::path::PathBuf> {
+    let expected = if cfg!(windows) {
+        "pdftoppm.exe"
+    } else {
+        "pdftoppm"
+    };
+    if !path.is_absolute() || path.file_name() != Some(expected.as_ref()) {
+        return Err(io::Error::other("unexpected rasterizer"));
+    }
+    let resolved = path.canonicalize()?;
+    if !resolved.is_file()
+        || resolved.file_name() != Some(expected.as_ref())
+        || resolved == env::current_exe()?.canonicalize()?
+    {
+        return Err(io::Error::other("invalid rasterizer identity"));
+    }
+    Ok(resolved)
+}
+
 fn docker(args: &[String]) {
-    let locator = args.get(2).unwrap().replacen("unix:", "file:", 1);
-    let state = url::Url::parse(&locator).unwrap().to_file_path().unwrap();
+    let state = fixture_state(&env::current_exe().unwrap(), &args[2]).unwrap();
     let alive = state.join("alive");
     let id = "a".repeat(64);
     if args.iter().any(|s| s == "info") {
@@ -128,11 +164,13 @@ fn main() {
         if Path::new(&state).exists() {
             std::process::exit(42);
         }
-        fs::write(state, b"first raster").unwrap();
-        let status = Command::new(env::var_os("REVAYAT_REAL_PDFTOPPM").unwrap())
-            .args(&args[1..])
-            .status()
+        let tool =
+            raster_program(Path::new(&env::var_os("REVAYAT_REAL_PDFTOPPM").unwrap())).unwrap();
+        fs::File::create_new(state)
+            .unwrap()
+            .write_all(b"first raster")
             .unwrap();
+        let status = Command::new(tool).args(&args[1..]).status().unwrap();
         std::process::exit(status.code().unwrap_or(2));
     }
     match args.get(1).map(String::as_str) {
@@ -253,11 +291,10 @@ fn main() {
         }
         Some("fake-browser") | Some("--headless") => {
             if let Some(destination) = env::var_os("REVAYAT_TEST_BROWSER_MARKER") {
-                fs::write(
-                    Path::new(&destination),
-                    env::current_dir().unwrap().to_string_lossy().as_bytes(),
-                )
-                .unwrap();
+                fs::File::create_new(destination)
+                    .unwrap()
+                    .write_all(env::current_dir().unwrap().to_string_lossy().as_bytes())
+                    .unwrap();
             }
             let mode = Path::new(&args[0]).file_stem().unwrap().to_string_lossy();
             let default = if args[1] == "--headless"
@@ -372,5 +409,39 @@ fn main() {
             eprintln!("unknown fixture mode");
             std::process::exit(2);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fixtures_bind_tools_and_endpoints() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?;
+        let program = root.join("docker");
+        for (name, admitted) in [
+            ("daemon", true),
+            ("docker-state", true),
+            ("elsewhere", false),
+        ] {
+            let path = root.join(name);
+            fs::create_dir(&path)?;
+            let endpoint = url::Url::from_file_path(&path)
+                .unwrap()
+                .to_string()
+                .replacen("file:", "unix:", 1);
+            assert_eq!(fixture_state(&program, &endpoint).is_ok(), admitted);
+        }
+        let real = root.join(if cfg!(windows) {
+            "pdftoppm.exe"
+        } else {
+            "pdftoppm"
+        });
+        fs::write(&real, b"fixture")?;
+        assert_eq!(raster_program(&real)?, real);
+        assert!(raster_program(real.file_name().unwrap().as_ref()).is_err());
+        assert!(raster_program(&program).is_err());
+        Ok(())
     }
 }

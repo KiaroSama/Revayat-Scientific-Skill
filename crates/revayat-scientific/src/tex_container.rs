@@ -517,8 +517,13 @@ pub fn copy_outputs_with(
         outgoing.is_dir() && !is_link(&outgoing)?,
         "invalid output delivery directory"
     );
-    for file in manifest {
-        let destination = outgoing.join(&file.name);
+    // Only the host selects output paths and their order. A manifest can omit
+    // an optional file, but it cannot supply any filesystem path components.
+    for &name in OUTPUT_NAMES {
+        let Some(file) = manifest.iter().find(|item| item.name == name) else {
+            continue;
+        };
+        let destination = outgoing.join(name);
         ensure!(
             !destination.try_exists()? && !is_link(&destination)?,
             "output delivery target already exists"
@@ -538,7 +543,7 @@ pub fn copy_outputs_with(
             let request = entry_arguments(
                 config,
                 &identifier,
-                &["--read-output", &file.name, &offset_text, &count_text],
+                &["--read-output", name, &offset_text, &count_text],
             )?;
             let (code, text) = execute(&request, 30)?;
             ensure!(

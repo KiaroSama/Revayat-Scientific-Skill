@@ -41,6 +41,10 @@ fn retained(root: &Path, count: usize) -> Vec<serde_json::Value> {
             let path = directory.join("recovery.json");
             let record: serde_json::Value =
                 serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                Path::new(record["backup"].as_str().unwrap()),
+                directory.join("previous")
+            );
             let lock = Path::new(record["lock"].as_str().unwrap());
             assert_eq!(
                 record["lock_identity"],

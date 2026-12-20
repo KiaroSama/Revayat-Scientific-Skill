@@ -19,6 +19,8 @@ use std::{
     time::{Duration, Instant},
 };
 const OWNER: &str = "REVAYAT_RUNTIME_OWNER";
+pub const PRIVATE_MODE: &str = "--internal-owner-v1";
+static EXECUTABLE_OWNS_PROCESSES: AtomicBool = AtomicBool::new(false);
 const SOCKET: &str = "REVAYAT_RUNTIME_ACCOUNTING";
 const TOKEN: &str = "REVAYAT_RUNTIME_ACCOUNTING_TOKEN";
 const PARENT: &str = "REVAYAT_RUNTIME_PARENT";
@@ -544,7 +546,29 @@ fn completed_response(
     }
 }
 
+/// The CLI calls this before running any command. Test harnesses and fixed
+/// isolation tools continue to resolve their own development companion.
+pub fn use_current_executable() {
+    EXECUTABLE_OWNS_PROCESSES.store(true, Ordering::Relaxed);
+}
+
 pub fn companion() -> Result<PathBuf> {
+    if EXECUTABLE_OWNS_PROCESSES.load(Ordering::Relaxed) {
+        #[cfg(target_os = "linux")]
+        {
+            // This procfs entry binds launch to this process's executable image,
+            // even if the installed pathname is replaced after startup.
+            let image = PathBuf::from("/proc/self/exe");
+            ensure!(image.is_file(), "cannot resolve the running owner image");
+            return Ok(image);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let image = std::env::current_exe()?;
+            ensure!(image.is_file(), "cannot resolve the running owner image");
+            return image.canonicalize().map_err(Into::into);
+        }
+    }
     let candidate = if let Some(path) = std::env::var_os(OWNER) {
         PathBuf::from(path)
     } else {
@@ -564,14 +588,14 @@ pub fn companion() -> Result<PathBuf> {
     Ok(path)
 }
 
-/// Called only by the explicit companion auto-bin, never by an arbitrary test executable.
+/// Enter the fixed owner protocol through the application or the development helper.
 pub fn cli() -> Result<()> {
-    use std::os::fd::FromRawFd;
-    // SAFETY: only the companion entry calls this function, once. fd0 is the
-    // private socket supplied through Command's Stdio ownership transfer.
-    let mut lifeline = unsafe { UnixStream::from_raw_fd(0) };
+    use std::os::fd::AsFd;
+    // Duplicating stdin safely rejects an unavailable descriptor. Socket options
+    // also refuse a caller's ordinary pipe or regular input before reading it.
+    let mut lifeline = UnixStream::from(std::io::stdin().as_fd().try_clone_to_owned()?);
     // fd0 normally survives exec. The private lifeline must not reach commands.
-    // SAFETY: this changes only close-on-exec on our owned valid descriptor.
+    // SAFETY: fd0 was just duplicated successfully and this process owns its stdio.
     ensure!(
         unsafe { libc::fcntl(0, libc::F_SETFD, libc::FD_CLOEXEC) } == 0,
         "cannot protect runtime lifeline descriptor"

@@ -34,7 +34,8 @@ pub fn entry() -> io::Result<()> {
         fs::create_dir(&path)?;
         fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     }
-    let error = Command::new(env::current_exe()?)
+    // Re-enter the running Linux image even if its directory entry changes.
+    let error = Command::new("/proc/self/exe")
         .arg("--helper-probe")
         .current_dir("/scratch/work")
         .env_clear()
