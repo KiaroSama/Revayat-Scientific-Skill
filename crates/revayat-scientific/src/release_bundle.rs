@@ -70,7 +70,8 @@ fn environment(name: &str) -> Result<String> {
 }
 fn checked_tag(tag: Option<String>) -> Result<String> {
     let tag = tag.map_or_else(|| environment("RELEASE_TAG"), Ok)?;
-    let matches = tag == format!("v{}", env!("CARGO_PKG_VERSION"));
+    let version = env!("CARGO_PKG_VERSION");
+    let matches = tag == format!("v{version}") || version.strip_suffix(".0") == Some(tag.as_str());
     ensure!(
         matches,
         "release tag must match the compiled package version"
@@ -177,6 +178,20 @@ pub fn cli(args: &[String]) -> Result<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compiled_version_accepts_the_actual_workflow_default() -> Result<()> {
+        let source = include_str!("../../../.github/workflows/release.yml");
+        let workflow: serde_json::Value = serde_saphyr::from_str(source)?;
+        let default = workflow["on"]["workflow_dispatch"]["inputs"]["tag"]["default"]
+            .as_str()
+            .context("release tag must be a string")?;
+        assert_eq!(checked_tag(Some(default.into()))?, default);
+        assert!(checked_tag(Some(format!("v{}", env!("CARGO_PKG_VERSION")))).is_ok());
+        for other in ["", "latest", "2.5/other", "v0.0.0", "2.5\n", "2.5.1"] {
+            assert!(checked_tag(Some(other.into())).is_err());
+        }
+        Ok(())
+    }
     #[test]
     fn required_targets_are_exactly_four_native_x64_and_arm64_builds() {
         let actual = REQUIRED_TARGETS;

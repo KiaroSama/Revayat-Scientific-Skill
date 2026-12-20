@@ -139,7 +139,7 @@ Mechanical checks do not certify scientific accuracy, every PDF viewer, arbitrar
 
 ## Development
 
-Dispatch CI on the pushed revision with the full base SHA. Gitleaks runs automatically on every branch and tag push. The Linux portable job requires measured function coverage above 85%. See [development and verification](docs/development.md).
+Dispatch CI on the pushed revision with the full base SHA. Gitleaks runs automatically on every branch and tag push. Combined Linux function coverage must exceed 85%. See [development and verification](docs/development.md).
 
 ```console
 cargo fmt --all -- --check

@@ -482,7 +482,29 @@ fn artifact_preparation_is_opt_in_and_never_substitutes_for_validation() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|step| step["with"]["components"] == "rust-docs")
+            .any(|step| step["with"]["components"] == "rust-docs,llvm-tools-preview")
+    );
+    let security: serde_json::Value = serde_saphyr::from_str(
+        &fs::read_to_string(root().join(".github/workflows/security-ci.yml")).unwrap(),
+    )
+    .unwrap();
+    for job in [
+        &jobs["portable"],
+        &jobs["scientific"],
+        &jobs["quality"],
+        &security["jobs"]["linux-security"],
+        &jobs["behavior-aggregate"],
+    ] {
+        assert!(job["steps"].as_array().unwrap().iter().any(
+            |s| s["run"] == "target/debug/revayat-scientific check-workflows collect-coverage"
+        ));
+    }
+    assert!(
+        jobs["behavior-aggregate"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["run"] == "target/debug/revayat-scientific check-workflows coverage")
     );
 }
 

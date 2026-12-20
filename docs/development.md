@@ -78,8 +78,10 @@ required. Report aggregation must refuse missing, failed or contradictory eviden
 The obsolete artifact-only dispatch mode is removed, so manual runs also execute
 the Linux/Windows build matrix, execution reports and final statuses.
 
-The supplied base SHA scopes identity and dependency checks. The Linux debug job
-uses LLVM instrumentation on its portable tests. It publishes the measured
+The supplied base SHA scopes identity and dependency checks. LLVM profiles from
+Linux portable, scientific, native security, quality and reconciliation jobs
+are merged before counting production functions. Each function contributes
+once even if multiple jobs called it. The aggregate job publishes the measured
 function percentage as the `coverage` status and saves the exact numerator and
 denominator in `linux-function-coverage`. Coverage must exceed 85%. This number
 does not measure Windows-only functions. The separate behavior inventories

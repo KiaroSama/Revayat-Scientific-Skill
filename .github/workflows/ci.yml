@@ -53,12 +53,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    permissions:
-      contents: read
-      statuses: write
     env:
       RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-D warnings -C target-feature=+crt-static' || '-D warnings -C instrument-coverage' }}
-      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-bootstrap/%m-%p.profraw
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -80,9 +77,6 @@ jobs:
       - name: Verify actual Poppler raster readiness
         run: target/debug/revayat-scientific check-workflows poppler-preflight
       - name: Collect every portable debug harness outcome
-        id: portable-debug
-        env:
-          LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
         run: target/debug/revayat-test-runner --tier portable --profile debug --output execution/portable-debug.json --timeout 1800
       - name: Select and verify the discovered hosted Windows browser
         if: ${{ !cancelled() && runner.os == 'Windows' && hashFiles('target/debug/revayat-scientific.exe') != '' }}
@@ -112,13 +106,18 @@ jobs:
       - name: Reclaim checksum-pinned Windows Poppler
         if: ${{ always() && runner.os == 'Windows' }}
         run: target/debug/revayat-scientific check-workflows cleanup-poppler
+      - name: Merge measured function profiles for this job
+        if: runner.os == 'Linux'
+        run: target/debug/revayat-scientific check-workflows collect-coverage
       - name: Preserve profile-bound execution reports
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: execution-${{ matrix.os }}
           if-no-files-found: error
-          path: execution/*.json
+          path: |
+            execution/*.json
+            execution/*.profdata
       - name: Package the complete native installed workflow
         run: target/release/revayat-scientific package
       - name: Preserve native release and complete skill archive
@@ -134,22 +133,12 @@ jobs:
             target/release/registry-authority.exe
             target/release/revayat-quota-worker.exe
             dist/revayat-scientific.skill
-      - name: Measure Linux test function coverage and require over 85 percent
-        if: ${{ !cancelled() && runner.os == 'Linux' && steps.portable-debug.outcome == 'success' }}
-        env:
-          GH_TOKEN: ${{ github.ref == 'refs/heads/main' && github.token || '' }}
-        run: target/debug/revayat-scientific check-workflows coverage
-      - name: Preserve measured code coverage
-        if: ${{ !cancelled() && runner.os == 'Linux' && hashFiles('execution/code-coverage.json') != '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: linux-function-coverage
-          path: execution/code-coverage.json
-          if-no-files-found: error
   scientific:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
+      RUSTFLAGS: '-D warnings -C instrument-coverage'
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
       REVAYAT_BROWSER: /usr/bin/google-chrome
       SCIENTIFIC_REQUIRE_TEX_BOUNDARY: '1'
       SCIENTIFIC_REQUIRE_BUILD_GUARD: '1'
@@ -164,6 +153,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          components: llvm-tools-preview
       - name: Refresh native document package inventory
         timeout-minutes: 5
         run: sudo apt-get update
@@ -189,13 +180,17 @@ jobs:
           REVAYAT_TEST_OWNER_DIAGNOSTICS: '1'
           SCIENTIFIC_EVIDENCE_DIR: ${{ runner.temp }}/scientific-evidence
         run: target/debug/revayat-test-runner --tier scientific --profile debug --ignored --output execution/scientific-debug.json --timeout 1200
+      - name: Merge measured function profiles for this job
+        run: target/debug/revayat-scientific check-workflows collect-coverage
       - name: Preserve scientific execution report even on test failure
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: execution-scientific-linux
           if-no-files-found: error
-          path: execution/*.json
+          path: |
+            execution/*.json
+            execution/*.profdata
       - name: Verify complete migration inventory with scientific tests registered
         run: target/debug/revayat-scientific migration-check
       - name: Reclaim the verified owned workflow checker
@@ -213,7 +208,9 @@ jobs:
             logs/ci-*.log
   quality:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    env:
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -221,8 +218,10 @@ jobs:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
-          components: rust-docs
+          components: rust-docs,llvm-tools-preview
       - name: Build quality tools with the owned Unix process companion
+        env:
+          RUSTFLAGS: '-D warnings -C instrument-coverage'
         run: cargo build --locked --workspace --bins
       - name: Check introduced commit identities
         env:
@@ -259,6 +258,14 @@ jobs:
         run: zizmor --offline .github/workflows
       - name: Strict native runtime and development dependency audit
         run: cargo audit --deny warnings
+      - name: Merge measured function profiles for this job
+        run: target/debug/revayat-scientific check-workflows collect-coverage
+      - name: Upload verified quality execution profile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: execution-quality-linux
+          path: execution/tests.profdata
+          if-no-files-found: error
       - name: Reclaim the verified owned workflow checker
         if: ${{ always() }}
         run: target/debug/revayat-scientific check-workflows cleanup-actionlint
@@ -273,14 +280,22 @@ jobs:
             logs/license-notices_*.log
   behavior-aggregate:
     if: ${{ always() && !cancelled() }}
-    needs: [portable, scientific, security]
+    needs: [portable, scientific, security, quality]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      statuses: write
+    env:
+      RUSTFLAGS: '-D warnings -C instrument-coverage'
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          components: llvm-tools-preview
       - name: Download separate current-run execution reports with digest enforcement
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -289,7 +304,7 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
       - name: Build report reconciler and owned process companion
-        run: cargo build --locked --workspace --bins
+        run: cargo build --locked --workspace --all-targets
       - name: Require all eight scopes and full public baseline coverage
         run: target/debug/revayat-test-runner --aggregate --ledger tests/behavior/public-B01.json --ledger tests/behavior/public-B02.json --ledger tests/behavior/public-B03.json --ledger tests/behavior/public-B04.json --ledger tests/behavior/public-B05.json --ledger tests/behavior/public-B06.json --ledger tests/behavior/public-B07.json --ledger tests/behavior/public-B08.json --report execution-input/execution-ubuntu-latest/portable-debug.json --report execution-input/execution-ubuntu-latest/portable-release.json --report execution-input/execution-windows-latest/portable-debug.json --report execution-input/execution-windows-latest/portable-release.json --report execution-input/execution-scientific-linux/scientific-debug.json --report execution-input/execution-windows-latest/scientific-debug.json --report execution-input/execution-native-linux/native-debug.json --report execution-input/execution-native-windows/native-debug.json --event-report execution-input/execution-ubuntu-latest/oracle-debug.json --event-report execution-input/execution-ubuntu-latest/oracle-release.json --event-report execution-input/execution-windows-latest/oracle-debug.json --event-report execution-input/execution-windows-latest/oracle-release.json --event-report execution-input/execution-ubuntu-latest/engine-debug.json --event-report execution-input/execution-ubuntu-latest/runtime-preparation-debug.json --event-report execution-input/execution-ubuntu-latest/engine-release.json --event-report execution-input/execution-ubuntu-latest/runtime-preparation-release.json --event-report execution-input/execution-windows-latest/engine-debug.json --event-report execution-input/execution-windows-latest/runtime-preparation-debug.json --event-report execution-input/execution-windows-latest/engine-release.json --event-report execution-input/execution-windows-latest/runtime-preparation-release.json --event-report execution-input/execution-native-linux/coverage-debug.json --event-report execution-input/execution-native-windows/coverage-debug.json --event-report execution-input/execution-native-windows/native-stage-debug.json
       - name: Require full upstream baseline coverage from the same eight scopes
@@ -301,6 +316,19 @@ jobs:
       - name: Require every standalone security leaf from actual reused reports
         if: ${{ always() }}
         run: target/debug/revayat-test-runner --aggregate --census security --ledger tests/behavior/security.json --report execution-input/execution-ubuntu-latest/portable-debug.json --report execution-input/execution-ubuntu-latest/portable-release.json --report execution-input/execution-windows-latest/portable-debug.json --report execution-input/execution-windows-latest/portable-release.json --report execution-input/execution-scientific-linux/scientific-debug.json --report execution-input/execution-windows-latest/scientific-debug.json --report execution-input/execution-native-linux/native-debug.json --report execution-input/execution-native-windows/native-debug.json
+      - name: Merge measured function profiles for this job
+        run: target/debug/revayat-scientific check-workflows collect-coverage
+      - name: Measure Linux test function coverage and require over 85 percent
+        env:
+          GH_TOKEN: ${{ github.ref == 'refs/heads/main' && github.token || '' }}
+        run: target/debug/revayat-scientific check-workflows coverage
+      - name: Preserve measured code coverage
+        if: ${{ !cancelled() && runner.os == 'Linux' && hashFiles('execution/code-coverage.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linux-function-coverage
+          path: execution/code-coverage.json
+          if-no-files-found: error
   status-final:
     if: ${{ always() && !cancelled() }}
     needs: [status-pending, security, codeql, dependency-review, portable, scientific, quality, behavior-aggregate]

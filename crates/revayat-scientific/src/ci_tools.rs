@@ -249,6 +249,9 @@ pub fn cli_workflow(args: &[String]) -> Result<i32> {
     if args == ["coverage"] {
         return coverage::run();
     }
+    if args == ["collect-coverage"] {
+        return coverage::collect();
+    }
     if args == ["source-audit"] {
         source_audit::run()?;
         return Ok(0);

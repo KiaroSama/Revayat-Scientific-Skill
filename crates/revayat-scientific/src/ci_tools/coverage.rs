@@ -1,4 +1,4 @@
-//! Function coverage from the instrumented hosted Linux portable debug tests.
+//! Function coverage from the instrumented Linux jobs at the same revision.
 use crate::{
     ci::{GitHub, GitHubApi},
     migration::execution::{CollectedExecution, binaries, validate_report},
@@ -89,34 +89,23 @@ fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
     Ok((covered, count))
 }
 
-pub(super) fn run() -> Result<i32> {
-    ensure!(
-        cfg!(target_os = "linux") && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
-        "code coverage requires hosted Linux test execution"
-    );
-    let root = crate::distribution::repository_root()?;
-    let identity = std::env::var("GITHUB_SHA")?;
-    let run = std::env::var("GITHUB_RUN_ID")?;
-    let attempt = std::env::var("GITHUB_RUN_ATTEMPT")?;
-    let repository = std::env::var("GITHUB_REPOSITORY")?;
-    let report: CollectedExecution =
-        serde_json::from_slice(&fs::read(root.join("execution/portable-debug.json"))?)?;
-    validate_report(
-        &report,
-        (&identity, &run, &attempt, "portable", "linux", "debug"),
-    )?;
-    ensure!(
-        report.repository == repository && report.tier == "portable",
-        "coverage requires this repository's portable report"
-    );
-    let library = command(&root, "rustc", ["--print".into(), "target-libdir".into()])?;
+fn tools(root: &Path) -> Result<PathBuf> {
+    let library = command(root, "rustc", ["--print".into(), "target-libdir".into()])?;
     let library = Path::new(std::str::from_utf8(&library)?.trim());
     let llvm = library
         .parent()
         .context("Rust target-libdir has no parent")?
         .join("bin");
+    Ok(llvm)
+}
+
+pub(super) fn collect() -> Result<i32> {
+    ensure!(
+        cfg!(target_os = "linux") && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        "collect coverage on hosted Linux only"
+    );
+    let root = crate::distribution::repository_root()?;
     let profiles = root.join("target/revayat-coverage");
-    let profile = profiles.join("merged.profdata");
     let mut inputs = Vec::new();
     for entry in fs::read_dir(&profiles)? {
         let entry = entry?;
@@ -134,6 +123,8 @@ pub(super) fn run() -> Result<i32> {
         "invalid raw coverage profile population"
     );
     inputs.sort();
+    fs::create_dir_all(root.join("execution"))?;
+    let profile = root.join("execution/tests.profdata");
     let list = profiles.join("inputs.txt");
     let mut file = fs::File::create(&list)?;
     for path in inputs {
@@ -144,16 +135,62 @@ pub(super) fn run() -> Result<i32> {
     file.sync_all()?;
     command(
         &root,
-        llvm.join("llvm-profdata"),
+        tools(&root)?.join("llvm-profdata"),
         [
             "merge".into(),
             "-sparse".into(),
             "--input-files".into(),
             list.into_os_string(),
             "-o".into(),
-            profile.clone().into_os_string(),
+            profile.into_os_string(),
         ],
     )?;
+    Ok(0)
+}
+
+pub(super) fn run() -> Result<i32> {
+    ensure!(
+        cfg!(target_os = "linux") && std::env::var("GITHUB_ACTIONS").as_deref() == Ok("true"),
+        "code coverage requires hosted Linux test execution"
+    );
+    let root = crate::distribution::repository_root()?;
+    let identity = std::env::var("GITHUB_SHA")?;
+    let run = std::env::var("GITHUB_RUN_ID")?;
+    let attempt = std::env::var("GITHUB_RUN_ATTEMPT")?;
+    let repository = std::env::var("GITHUB_REPOSITORY")?;
+    let llvm = tools(&root)?;
+    let output_dir = root.join("execution");
+    fs::create_dir_all(&output_dir)?;
+    let profile = output_dir.join("merged.profdata");
+    let mut merge: Vec<OsString> = vec![
+        "merge".into(),
+        "-sparse".into(),
+        "-o".into(),
+        profile.clone().into_os_string(),
+    ];
+    for (artifact, job, tier) in [
+        ("ubuntu-latest", "portable", "portable"),
+        ("scientific-linux", "scientific", "scientific"),
+        ("native-linux", "linux-security", "native"),
+    ] {
+        let dir = root
+            .join("execution-input")
+            .join(format!("execution-{artifact}"));
+        let report: CollectedExecution =
+            serde_json::from_slice(&fs::read(dir.join(format!("{tier}-debug.json")))?)?;
+        validate_report(&report, (&identity, &run, &attempt, job, "linux", "debug"))?;
+        ensure!(
+            report.repository == repository && report.tier == tier,
+            "wrong coverage report scope"
+        );
+        merge.push(dir.join("tests.profdata").into_os_string());
+    }
+    merge.push(
+        root.join("execution-input/execution-quality-linux/tests.profdata")
+            .into_os_string(),
+    );
+    merge.push(output_dir.join("tests.profdata").into_os_string());
+    command(&root, llvm.join("llvm-profdata"), merge)?;
     let artifacts = binaries(&root, "debug", Duration::from_secs(180))?;
     let programs = root.join("target/debug");
     let objects: BTreeSet<PathBuf> = artifacts
@@ -174,7 +211,8 @@ pub(super) fn run() -> Result<i32> {
         args.push(object.into_os_string());
     }
     let output = command(&root, llvm.join("llvm-cov"), args)?;
-    let (covered, count) = production_functions(&serde_json::from_slice(&output)?, &root)?;
+    let export: Value = serde_json::from_slice(&output)?;
+    let (covered, count) = production_functions(&export, &root)?;
     let percent = format!("{:.2}%", 100.0 * covered as f64 / count as f64);
     let passed = u128::from(covered) * 100 > u128::from(count) * 85;
     let summary = format!("Linux function coverage: {covered}/{count} ({percent}), required >85%");
@@ -184,9 +222,22 @@ pub(super) fn run() -> Result<i32> {
     }
     let evidence = json!({
         "commit": identity, "run_id": run, "run_attempt": attempt,
-        "scope": "Linux portable debug production functions",
+        "scope": "Linux production functions across portable, scientific, native, quality and reconciliation runs",
         "covered": covered, "count": count, "percent": percent, "passed": passed
     });
+    if let Some(files) = export["data"][0]["files"].as_array() {
+        for file in files {
+            if let Some(path) = file["filename"]
+                .as_str()
+                .filter(|name| name.contains("/revayat-scientific/src/"))
+            {
+                let f = &file["summary"]["functions"];
+                if f["covered"] != f["count"] {
+                    println!("{}: {}/{}", path, f["covered"], f["count"]);
+                }
+            }
+        }
+    }
     fs::write(
         root.join("execution/code-coverage.json"),
         serde_json::to_vec_pretty(&evidence)?,

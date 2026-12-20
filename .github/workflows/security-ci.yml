@@ -8,12 +8,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:
+      RUSTFLAGS: '-D warnings -C instrument-coverage'
+      LLVM_PROFILE_FILE: ${{ github.workspace }}/target/revayat-coverage/%m-%p.profraw
       SCIENTIFIC_REQUIRE_SANDBOX: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          components: llvm-tools-preview
       - name: Build native security owners and probes
         run: cargo build --locked --workspace --all-targets
       - name: Build isolated TeX boundary
@@ -23,13 +27,17 @@ jobs:
       - name: Collect actual isolated Linux security case outcomes
         if: ${{ always() && !cancelled() }}
         run: target/debug/revayat-test-runner --tier native --profile debug --ignored --output execution/native-debug.json --timeout 1200
+      - name: Merge measured function profiles for this job
+        run: target/debug/revayat-scientific check-workflows collect-coverage
       - name: Preserve native Linux outcomes including containment failures
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: execution-native-linux
           if-no-files-found: error
-          path: execution/*.json
+          path: |
+            execution/*.json
+            execution/*.profdata
   windows-security:
     runs-on: windows-2025
     timeout-minutes: 40

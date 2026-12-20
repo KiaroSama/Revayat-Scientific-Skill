@@ -53,6 +53,12 @@ The Claude Code plugin exposes `/translate-paper`, `/revayat-scientific-resume` 
 
 ### Additional discovery paths
 
+If a Windows marketplace clone reports `Filename too long`, use a short
+checkout path or set Git's long-path option just for the installing process.
+In a fresh PowerShell session, set `$env:GIT_CONFIG_COUNT='1'`,
+`$env:GIT_CONFIG_KEY_0='core.longpaths'` and `$env:GIT_CONFIG_VALUE_0='true'`
+before running the marketplace command. Close that shell after installation.
+
 | Client | Entry in this repository |
 | --- | --- |
 | Copilot | `.copilot-plugin/plugin.json` and `.github/plugin/marketplace.json` |
