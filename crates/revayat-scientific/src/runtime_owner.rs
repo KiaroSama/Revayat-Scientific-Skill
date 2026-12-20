@@ -554,20 +554,13 @@ pub fn use_current_executable() {
 
 pub fn companion() -> Result<PathBuf> {
     if EXECUTABLE_OWNS_PROCESSES.load(Ordering::Relaxed) {
+        // Procfs binds launch to the running image even after a pathname change.
         #[cfg(target_os = "linux")]
-        {
-            // This procfs entry binds launch to this process's executable image,
-            // even if the installed pathname is replaced after startup.
-            let image = PathBuf::from("/proc/self/exe");
-            ensure!(image.is_file(), "cannot resolve the running owner image");
-            return Ok(image);
-        }
+        let image = PathBuf::from("/proc/self/exe");
         #[cfg(not(target_os = "linux"))]
-        {
-            let image = std::env::current_exe()?;
-            ensure!(image.is_file(), "cannot resolve the running owner image");
-            return image.canonicalize().map_err(Into::into);
-        }
+        let image = std::env::current_exe()?.canonicalize()?;
+        ensure!(image.is_file(), "cannot resolve the running owner image");
+        return Ok(image);
     }
     let candidate = if let Some(path) = std::env::var_os(OWNER) {
         PathBuf::from(path)
@@ -681,7 +674,12 @@ pub fn cli() -> Result<()> {
         .into_iter()
         .map(OsString::from_vec)
         .collect();
-    if !spec.env_remove.iter().any(|key| key == OsStr::new(OWNER)) {
+    // The embedded CLI is not a development helper. Nested clients resolve
+    // their own executable but still register with the same accounting server.
+    if EXECUTABLE_OWNS_PROCESSES.load(Ordering::Relaxed) {
+        spec.env.remove(OsStr::new(OWNER));
+        spec.env_remove.push(OWNER.into());
+    } else if !spec.env_remove.iter().any(|key| key == OsStr::new(OWNER)) {
         spec.env
             .insert(OWNER.into(), std::env::current_exe()?.into_os_string());
     }

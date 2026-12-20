@@ -270,6 +270,7 @@ fn main() {
     #[cfg(unix)]
     {
         use revayat::runtime::owner;
+        owner::use_current_executable();
         let mut args = std::env::args_os().skip(1);
         if args
             .next()
@@ -281,7 +282,6 @@ fn main() {
             eprintln!("revayat-scientific owner protocol or cleanup failed");
             std::process::exit(2);
         }
-        owner::use_current_executable();
     }
     let code = match run(parse_cli()) {
         Ok(code) => code,

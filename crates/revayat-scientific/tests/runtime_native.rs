@@ -415,3 +415,21 @@ fn diagnostic_overflow_reaps_the_producer_without_returning_partial_success() ->
     assert!(started.elapsed() < Duration::from_secs(3));
     Ok(())
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn embedded_owner_does_not_export_a_development_binary_override() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut spec = CommandSpec::new(env!("CARGO_BIN_EXE_revayat-scientific")).args([
+        "run-check",
+        "--",
+        "/usr/bin/printenv",
+        "REVAYAT_RUNTIME_OWNER",
+    ]);
+    spec.cwd = Some(temp.path().into());
+    spec.timeout = Duration::from_secs(15);
+    let child = runtime::run(&spec)?;
+    assert_eq!(child.code, 1, "printenv should report an absent variable");
+    assert!(child.stdout.is_empty() && child.stderr.is_empty());
+    Ok(())
+}
