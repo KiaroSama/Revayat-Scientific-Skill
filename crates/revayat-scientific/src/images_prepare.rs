@@ -200,14 +200,9 @@ pub(super) fn prepare_inventory(
             names.insert(destination.to_string_lossy().to_lowercase()),
             "image destination collision"
         );
-        let destination = publication::validate_destination(
-            &destination,
-            &files
-                .iter()
-                .filter(|p| *p != source)
-                .cloned()
-                .collect::<Vec<_>>(),
-        )?;
+        if !in_place {
+            publication::validate_destination(&destination, &files)?;
+        }
         ensure!(
             in_place || !destination.exists(),
             "converted PNG destination already exists"
@@ -238,6 +233,16 @@ pub(super) fn prepare_inventory(
             continue;
         }
         let backup = if in_place {
+            // A compliant PNG has no output. Only admit an in-place
+            // destination when a conversion will actually replace it.
+            publication::validate_destination(
+                dest,
+                &files
+                    .iter()
+                    .filter(|p| *p != source)
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            )?;
             let backup = source.with_file_name(format!(
                 "{}.orig",
                 source.file_name().unwrap().to_string_lossy()

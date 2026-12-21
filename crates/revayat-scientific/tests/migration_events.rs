@@ -8,6 +8,9 @@ use revayat_scientific::migration::execution::{
     validate_runner_args,
 };
 
+#[path = "support/scientific_fixture.rs"]
+mod scientific_fixture;
+
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BASELINE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const OWNER: &str = "fixture/lib/fixture::owner";
@@ -24,7 +27,7 @@ fn fixture() -> (
     Vec<OperationReport>,
     Vec<CollectedExecution>,
 ) {
-    let harness = CollectedExecution {
+    let mut harness = CollectedExecution {
         schema: 1,
         tested_sha: SHA.into(),
         run_id: "42".into(),
@@ -48,6 +51,9 @@ fn fixture() -> (
             cases: [("owner".into(), CaseOutcome::Passed)].into(),
         }],
     };
+    harness
+        .binaries
+        .extend(scientific_fixture::binaries("linux"));
     let mut censuses = Vec::new();
     let mut operations = Vec::new();
     for population in [
@@ -287,6 +293,10 @@ fn one_shared_entry_contract_reconciles_each_explicit_scope_without_copying_rows
     let mut second: CollectedExecution =
         serde_json::from_value(serde_json::to_value(&harnesses[0]).unwrap()).unwrap();
     second.platform = "windows".into();
+    second.binaries.truncate(1);
+    second
+        .binaries
+        .extend(scientific_fixture::binaries("windows"));
     harnesses.push(second);
     let contract = censuses[0].contract.as_mut().unwrap();
     let mut scope = contract.scopes[0].clone();

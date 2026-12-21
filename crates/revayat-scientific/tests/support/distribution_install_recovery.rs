@@ -116,23 +116,52 @@ fn test_failed_batch_removes_a_new_first_install() {
 }
 #[test]
 fn test_copy_corruption_is_detected_before_publishing() {
+    use revayat_scientific::{identity::path_object_id, publication::RetainedPrimary};
     let f = Fixture::new();
     f.old(&f.first, "owner");
     let old = d::snapshot(&f.first).unwrap();
-    let mut corrupted = false;
+    let mut corrupted = None;
+    let mut entered_activation = false;
     let error = f
         .observed(std::slice::from_ref(&f.first), true, |at, path| {
             if at == B::AfterCopy(0) {
                 fs::write(path, "corrupt candidate")?;
-                corrupted = true;
+                corrupted = Some(path.to_owned());
+            }
+            if at == B::BeforeActivate(0) {
+                entered_activation = true;
             }
             Ok(())
         })
         .unwrap_err();
-    assert!(corrupted);
-    assert!(error.to_string().contains("staged payload differs"));
+    let corrupted = corrupted.expect("the controlled corruption must execute");
+    assert!(!entered_activation);
+    let primary = error.downcast_ref::<RetainedPrimary>().unwrap();
+    assert!(primary.0.to_string().contains("staged payload differs"));
     assert_eq!(d::snapshot(&f.first).unwrap(), old);
-    assert_no_install_artifacts(&f);
+    assert!(error.to_string().contains("cleanup needs recovery"));
+    assert_eq!(fs::read(&corrupted).unwrap(), b"corrupt candidate");
+    let journals = f.journals();
+    assert_eq!(journals.len(), 1);
+    let journal: serde_json::Value =
+        serde_json::from_slice(&fs::read(&journals[0]).unwrap()).unwrap();
+    let target = &journal["targets"][0];
+    let stage = Path::new(target["stage"].as_str().unwrap());
+    assert!(corrupted.starts_with(stage));
+    assert_eq!(
+        target["stage_identity"],
+        serde_json::to_value(path_object_id(stage).unwrap()).unwrap()
+    );
+    let lock = Path::new(target["lock"].as_str().unwrap());
+    assert_eq!(lock, f.lock(&f.first));
+    assert_eq!(
+        target["lock_identity"],
+        serde_json::to_value(path_object_id(lock).unwrap()).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(lock).unwrap(),
+        journals[0].to_string_lossy()
+    );
 }
 #[test]
 fn test_changed_source_is_not_mixed_into_an_installation() {

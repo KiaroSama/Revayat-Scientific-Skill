@@ -2,8 +2,15 @@
 use super::*;
 use serde_json::json;
 
+#[path = "../../tests/support/scientific_fixture.rs"]
+mod scientific_fixture;
+
 fn fixture() -> (tempfile::TempDir, CollectedExecution, serde_json::Value) {
-    fixture_for(&ORACLE)
+    let (root, mut identity, raw) = fixture_for(&ORACLE);
+    identity
+        .binaries
+        .extend(scientific_fixture::binaries("linux"));
+    (root, identity, raw)
 }
 fn fixture_for(config: &Config) -> (tempfile::TempDir, CollectedExecution, serde_json::Value) {
     let root = tempfile::tempdir().unwrap();
@@ -165,7 +172,15 @@ fn complete_raw_rows_bind_to_outer_identity_and_publish_without_overwrite() {
                 .is_err()
         );
         batch.push(report);
-        batch_identity.binaries.push(binary);
+        if let Some(owner) = batch_identity
+            .binaries
+            .iter_mut()
+            .find(|b| b.target == binary.target)
+        {
+            owner.cases.extend(binary.cases);
+        } else {
+            batch_identity.binaries.push(binary);
+        }
     }
     let batch_output = batch_root.path().join("execution/portable-debug.json");
     assert!(

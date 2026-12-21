@@ -384,6 +384,9 @@ fn test_memory_mode_and_ordinary_nontransform_inspection_remain_supported() {
     assert!(p::open_pdf(&x.source, false).is_ok());
     let report = p::inspect_pdf(&x.source).unwrap();
     assert_eq!(report["signature_bearing"], true);
+    // The text-field fixture has a leftover scalar /V, not a signature dictionary.
+    assert_eq!(report["fields"][0]["signed"], false);
+    assert_eq!(report["fields"][0]["value"], serde_json::Value::Null);
     assert_eq!(report["pages"].as_array().unwrap().len(), 3);
     assert!(p::open_pdf(&x.source, true).is_err());
 }

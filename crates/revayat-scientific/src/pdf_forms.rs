@@ -193,9 +193,9 @@ pub fn inventory(doc: &Document) -> Result<Vec<Value>> {
         let button=w.kind==b"Btn" && w.flags&(1<<16)==0;
         let states=if button{button_states(doc,w.id,b"N")?}else{None};
         let stored=inherited(doc,w.id,b"V")?;
-        let signed=w.kind==b"Sig" && stored.is_some();
+        let signed=w.kind==b"Sig" && matches!(stored, Some(Object::Dictionary(_)));
         let value=match (w.kind.as_slice(),stored) {
-            (b"Sig",Some(sig))=>{sig.as_dict()?;Value::Null}
+            (b"Sig",_)=>Value::Null,
             (b"Ch",Some(Object::Array(items))) if w.flags & (1<<21)!=0=>{
                 ensure!(items.len()<=10000,"too many selected choices");
                 Value::Array(items.iter().map(|item|Ok(Value::String(text(resolved(doc,item)?)?))).collect::<Result<_>>()?)

@@ -68,7 +68,7 @@ pub(super) fn copy_install_file(row: &PayloadFile, target: &mut Target) -> Resul
             && object_id(&source)? == row.fingerprint.identity
             && metadata.len() == row.fingerprint.size
             && metadata.modified()? == row.fingerprint.modified,
-        "payload changed before install copy"
+        "source payload changed before install copy"
     );
     let parent = row
         .relative
@@ -105,7 +105,7 @@ pub(super) fn copy_install_file(row: &PayloadFile, target: &mut Target) -> Resul
     )?;
     ensure!(
         copied == row.fingerprint.size && source.read(&mut [0])? == 0,
-        "payload changed during install copy"
+        "source payload changed during install copy"
     );
     #[cfg(unix)]
     requested.restore_mode(&output)?;
@@ -127,7 +127,7 @@ pub(super) fn prepared_stage(target: &Target) -> Result<TreeSnapshot> {
     let stage = snapshot(&target.stage)?.context("installation stage disappeared")?;
     ensure!(
         Some(stage.identity) == target.stage_identity && target.partial.matches(&stage),
-        "unexpected or changed staged payload member"
+        "staged payload differs from the checked copy (unexpected or changed staged payload member)"
     );
     Ok(stage)
 }
