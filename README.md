@@ -22,11 +22,11 @@
 [![Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0969da?label=docs&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/README.fa.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](#donate)
 
+[English](README.md) · [فارسی](README.fa.md) · [Skill spec](skills/revayat-scientific/SKILL.md) · [Multi-agent workflow](skills/revayat-scientific/references/multi-agent-workflow.md) · [Crop PDF figures](skills/revayat-scientific/references/layout-and-images.md#crop-figures-from-pdf-pages)
+
 </div>
 
 Revayat is an agent skill and a native Rust executable. The host agent performs translation and scientific review; the executable handles document integrity, terminology, figures, typesetting and delivery. It supports Codex, Claude Code, Cursor, Kiro, Cline, Hermes, OpenCode, Antigravity and hosts that can read `SKILL.md`.
-
-[فارسی](README.fa.md)
 
 ## What it does that a generic translator does not
 

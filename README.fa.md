@@ -24,11 +24,11 @@
 [![Persian documentation](https://img.shields.io/badge/docs-EN%20%7C%20FA-0969da?label=docs&style=flat-square)](https://github.com/KiaroSama/Revayat-Scientific-Skill/blob/main/README.fa.md)
 [![Support donations](https://img.shields.io/badge/Support-donations-d04a9a?style=flat-square)](README.md#donate)
 
+[English](README.md) · [فارسی](README.fa.md) · [مشخصات مهارت](skills/revayat-scientific/SKILL.md) · [گردش‌کار شش‌مرحله‌ای](skills/revayat-scientific/references/multi-agent-workflow.md) · [برش شکل‌های مقاله](skills/revayat-scientific/references/layout-and-images.md#crop-figures-from-pdf-pages)
+
 </div>
 
 روایت یک اسکیل ایجنت و یک برنامهٔ بومی Rust است. ترجمه و بازبینی علمی را مدل همان ایجنت انجام می‌دهد؛ برنامه، یکپارچگی فایل‌ها، اصطلاحات، تصاویر، حروف‌چینی و تحویل را بررسی می‌کند. Codex، Claude Code، Cursor، Kiro، Cline، Hermes، OpenCode، Antigravity و میزبان‌های پشتیبان `SKILL.md` قابل استفاده‌اند.
-
-[English](README.md)
 
 ## تفاوت با ترجمهٔ عمومی
 

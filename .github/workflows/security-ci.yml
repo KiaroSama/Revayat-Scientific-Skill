@@ -67,9 +67,18 @@ jobs:
       - name: Collect actual native Windows harness outcomes
         if: ${{ always() && !cancelled() }}
         run: target/debug/revayat-test-runner --tier native --profile debug --ignored --output execution/native-debug.json --timeout 1200
+      - name: Prepare checksum-pinned Poppler for Windows document tests
+        if: ${{ always() && !cancelled() }}
+        run: target/debug/revayat-scientific check-workflows prepare-poppler
+      - name: Verify PDF rendering before the Windows workspace tests
+        if: ${{ always() && !cancelled() }}
+        run: target/debug/revayat-scientific check-workflows poppler-preflight
       - name: Retain independent Rust registry and native contracts
         if: ${{ always() && !cancelled() }}
         run: cargo test --locked --workspace --all-targets -- --test-threads=1
+      - name: Reclaim the Windows job's Poppler installation
+        if: ${{ always() }}
+        run: target/debug/revayat-scientific check-workflows cleanup-poppler
       - name: Preserve native Windows outcomes including case failures
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

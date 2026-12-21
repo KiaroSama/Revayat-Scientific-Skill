@@ -450,6 +450,30 @@ fn equipped_poppler_and_all_profile_reports_are_explicit_required_inputs() {
         2
     );
     assert!(!security.contains("--include-ignored"));
+    let workflow: serde_json::Value = serde_saphyr::from_str(&security).unwrap();
+    let windows = workflow["jobs"]["windows-security"]["steps"]
+        .as_array()
+        .unwrap();
+    let at = |suffix: &str| {
+        windows
+            .iter()
+            .position(|step| {
+                step["run"]
+                    .as_str()
+                    .is_some_and(|run| run.ends_with(suffix))
+            })
+            .unwrap()
+    };
+    let native = at("--output execution/native-debug.json --timeout 1200");
+    let setup = at("check-workflows prepare-poppler");
+    let ready = at("check-workflows poppler-preflight");
+    let contracts = at("cargo test --locked --workspace --all-targets -- --test-threads=1");
+    let cleanup = at("check-workflows cleanup-poppler");
+    assert!(native < setup && setup < ready && ready < contracts && contracts < cleanup);
+    for step in [setup, ready, contracts] {
+        assert_eq!(windows[step]["if"], "${{ always() && !cancelled() }}");
+    }
+    assert_eq!(windows[cleanup]["if"], "${{ always() }}");
 }
 
 #[test]

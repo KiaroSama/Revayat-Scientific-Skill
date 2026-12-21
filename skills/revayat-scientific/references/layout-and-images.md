@@ -76,7 +76,9 @@ Preserve vector artwork when the renderer supports it; a screenshot is not a vec
 Compare extracted images with the page because masks, Decode settings and clipping
 can change appearance. A page preview is inspection evidence, not the figure asset.
 
-When raster cropping is necessary, the crop helper accepts a minimum density:
+### Crop figures from PDF pages
+
+Set the minimum resolution for each raster crop with `--dpi`.
 
 ```bash
 "$REVAYAT" crop "$WORK/source/paper.pdf" --out "$WORK/figures" --map "$WORK/figures-map.tsv" --dpi 300
