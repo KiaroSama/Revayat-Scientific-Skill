@@ -22,6 +22,24 @@ fn test_real_listing_openers_remain_available_to_direction_checks() {
     }
 }
 #[test]
+fn all_listing_environments_require_latin() {
+    let d = tempfile::tempdir().unwrap();
+    for env in ["verbatim", "verbatim*", "Verbatim", "lstlisting", "minted"] {
+        let argument = if env == "minted" { "{rust}" } else { "" };
+        let listing = format!("\\begin{{{env}}}{argument}\nCodeMarker\n\\end{{{env}}}");
+        for (body, line) in [
+            (listing.clone(), Some(2)),
+            (format!("\\begin{{latin}}\\end{{latin}}\n{listing}"), Some(3)),
+            (format!("\\begin{{latin}}\n{listing}\n\\end{{latin}}"), None),
+            (format!("% \\begin{{{env}}}\n\\verb|\\begin{{{env}}}|"), None),
+        ] {
+            let found = lint::check(&tex_source(&d, &body), &[], None, "system-docs").unwrap();
+            let lines: Vec<_> = found.iter().filter(|f| f.check == "code-direction").map(|f| f.line).collect();
+            assert_eq!(lines, line.into_iter().collect::<Vec<_>>(), "{body}");
+        }
+    }
+}
+#[test]
 fn test_fake_listing_openers_remain_inert() {
     let d = tempfile::tempdir().unwrap();
     for body in [

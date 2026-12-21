@@ -1,11 +1,72 @@
 #[path = "common/pdf.rs"]
 mod common;
 use lopdf::{
-    Object,
+    Object, Stream,
     content::{Content, Operation},
     dictionary,
 };
 use std::fs;
+
+#[test]
+fn outer_actualtext_replaces_form_once() {
+    use revayat_scientific::{pdf, pdf_content, pdf_extract};
+
+    let x = common::Fixture::new();
+    let mut d = common::blank();
+    let page = common::pages(&d)[0];
+    let form = |data: &[u8]| {
+        Stream::new(
+            dictionary! {
+                "Type"=>"XObject", "Subtype"=>"Form", "BBox"=>vec![0.into(), 0.into(), 500.into(), 500.into()],
+            },
+            data.to_vec(),
+        )
+    };
+    let inner = d.add_object(form(
+        b"/Span << /ActualText (inner) >> BDC BT /F1 12 Tf 40 410 Td (painted) Tj ET EMC",
+    ));
+    let outer = d.add_object(form(b"/Inner Do"));
+    let visible = d.add_object(form(b"BT /F1 12 Tf 40 250 Td (visible) Tj ET"));
+    let resources = d
+        .get_dictionary(page)
+        .unwrap()
+        .get(b"Resources")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    d.get_object_mut(resources)
+        .unwrap()
+        .as_dict_mut()
+        .unwrap()
+        .set(
+            "XObject",
+            dictionary! {"Outer"=>outer,"Inner"=>inner,"Visible"=>visible},
+        );
+    d.change_page_content(page, b"30 340 300 100 re S\n/Span << /ActualText (-0.25 mV) >> BDC\n/Outer Do\nEMC\nBT /F1 12 Tf 40 300 Td (following) Tj ET\n/Visible Do\n".to_vec()).unwrap();
+    x.save(d);
+
+    let d = pdf::open_pdf(&x.source, false).unwrap();
+    for value in [
+        pdf_content::stored_page_text(&d, page).unwrap(),
+        pdf_content::page_text(&d, page).unwrap(),
+    ] {
+        assert_eq!(value.matches("-0.25 mV").count(), 1, "{value:?}");
+        assert!(
+            !value.contains("inner") && !value.contains("painted"),
+            "{value:?}"
+        );
+        assert!(
+            value.contains("following") && value.contains("visible"),
+            "{value:?}"
+        );
+    }
+    pdf_extract::extract_tables(&x.source, &x.output).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&fs::read(&x.output).unwrap()).unwrap();
+    assert_eq!(
+        report["pages"][0]["tables"][0]["cells"],
+        serde_json::json!([["-0.25 mV"]])
+    );
+}
 
 #[test]
 fn actualtext_before_text_position_keeps_table_cell_value() {
@@ -79,5 +140,28 @@ fn actualtext_before_text_position_keeps_table_cell_value() {
             "ActualText cell was lost at page rotation {rotation}"
         );
         assert_eq!(fs::read(&fixture.source).unwrap(), original);
+    }
+}
+
+#[test]
+fn single_tj_keeps_distinct_cell_values() {
+    for rotation in [0, 90, 180, 270] {
+        let x = common::Fixture::new();
+        let mut d = common::blank();
+        let page = common::pages(&d)[0];
+        d.get_object_mut(page)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("Rotate", rotation);
+        d.change_page_content(page,b"30 340 300 100 re S 180 340 m 180 440 l S BT /F1 12 Tf 40 410 Td [(-1) 10 (.2) -12000 (+3)] TJ ET".to_vec()).unwrap();
+        x.save(d);
+        revayat_scientific::pdf_extract::extract_tables(&x.source, &x.output).unwrap();
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(&x.output).unwrap()).unwrap();
+        assert_eq!(
+            report["pages"][0]["tables"][0]["cells"],
+            serde_json::json!([["-1.2", "+3"]])
+        );
     }
 }

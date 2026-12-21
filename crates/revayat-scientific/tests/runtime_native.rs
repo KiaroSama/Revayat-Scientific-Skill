@@ -135,29 +135,28 @@ fn utc_logs_use_calendar_dates_and_unique_bounded_filenames() -> Result<()> {
     }
     Ok(())
 }
-fn not_alive(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        text.is_empty()
-            || text
-                .rsplit_once(") ")
-                .is_some_and(|(_, state)| state.starts_with('Z'))
+#[path = "support/process_observation.rs"]
+mod process_observation;
+use process_observation::exited as not_alive;
+
+#[test]
+fn liveness_requires_confirmed_exit() {
+    use process_observation::linux_stat_exited;
+    use std::io::{Error, ErrorKind};
+    assert!(linux_stat_exited(Err(ErrorKind::NotFound.into())).unwrap());
+    assert!(linux_stat_exited(Err(Error::from(ErrorKind::PermissionDenied))).is_err());
+    for malformed in ["", "42", "42 (process) ", "42 (process) Zombie"] {
+        assert!(
+            linux_stat_exited(Ok(malformed.into())).is_err(),
+            "{malformed}"
+        );
     }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let mut command = CommandSpec::new("ps").args(["-o", "stat=", "-p", &pid.to_string()]);
-        command.timeout = Duration::from_secs(5);
-        command.max_output = 4096;
-        let output = runtime::run(&command).unwrap();
-        let state = String::from_utf8_lossy(&output.stdout);
-        state.trim().is_empty() || state.trim().starts_with('Z')
-    }
-    #[cfg(windows)]
-    {
-        revayat_scientific::windows_security::native::process_exited(pid).unwrap()
-    }
+    assert!(linux_stat_exited(Ok("42 (process) Z 1".into())).is_err());
+    let suffix = " 1".repeat(49);
+    assert!(!linux_stat_exited(Ok(format!("42 (process) S{suffix}"))).unwrap());
+    assert!(linux_stat_exited(Ok(format!("42 (process () name) Z{suffix}"))).unwrap());
 }
+
 #[test]
 fn test_timeout_terminates_descendant_after_launcher_exits() -> Result<()> {
     let temp = tempfile::Builder::new()
@@ -288,6 +287,36 @@ fn secondary_cleanup_failure_keeps_typed_primary_deadline() {
         runtime::with_cleanup(Ok(7), Err(anyhow::anyhow!("controlled cleanup failure"))).is_err()
     );
     assert_eq!(runtime::with_cleanup(Ok(7), Ok(())).unwrap(), 7);
+}
+
+#[test]
+fn non_unix_cleanup_keeps_primary_failure() {
+    secondary_cleanup_failure_keeps_typed_primary_deadline();
+}
+
+#[test]
+fn late_scope_cleanup_retains_output() {
+    let successful = runtime::CommandOutput {
+        code: 0,
+        stdout: b"stdout".to_vec(),
+        stderr: b"stderr".to_vec(),
+    };
+    let successful = runtime::with_command_cleanup(Ok(successful), Ok(())).unwrap();
+    assert_eq!(successful.stdout, b"stdout");
+    assert_eq!(successful.stderr, b"stderr");
+    let primary = DeadlineExceeded {
+        idle: false,
+        limit: Duration::from_secs(1),
+    };
+    let error = runtime::with_command_cleanup(
+        Err(primary.into()),
+        Err(anyhow::anyhow!("outer cleanup failed")),
+    )
+    .unwrap_err();
+    assert!(error.downcast_ref::<DeadlineExceeded>().is_some());
+    assert!(error.downcast_ref::<runtime::CleanupFailure>().is_some());
+    assert!(runtime::retained_command_output(&error).is_none());
+
     let mut command = CommandSpec::new(TOOL).args(["diagnostics"]);
     command.env.insert(
         "REVAYAT_TEST_ENV".into(),

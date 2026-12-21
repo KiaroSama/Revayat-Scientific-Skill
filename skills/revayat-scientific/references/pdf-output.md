@@ -15,6 +15,13 @@ revayat-scientific fonts --offline job/fonts
 | --- | --- | --- |
 | `.tex` | `tex` | Linux Docker/Podman image and effective production containment; host XeLaTeX is not a fallback |
 | `.html` / `.htm` | `chromium` | Sandboxed Chrome, Chromium or Edge; native Rust DevTools client |
+| `.html` / `.htm` | `weasyprint` | Configured Linux Docker/Podman document image with WeasyPrint and effective isolated resource controls |
+
+For automatic HTML builds, the application prefers Chromium and can select
+WeasyPrint when Chromium is unavailable. Use `--engine weasyprint` to request
+only that route. The build probes WeasyPrint inside the configured image and
+requires effective containment and verified cleanup. Readiness confirms the
+engine is available. A verified delivery requires an actual checked render.
 
 Poppler provides `pdfinfo`, `pdffonts`, `pdftoppm` and `pdftotext` verification. Optional OCR uses Tesseract and explicit language data. DOCX scientific rendering uses independent LibreOffice Writer. The executable does not install these system tools automatically.
 
@@ -38,6 +45,7 @@ Keep original sources and job sidecars together, outside the installed skill. Bu
 revayat-scientific lint job/doc.tex --level journal --terms job/terms.tsv --manifest job/manifest.txt --strict
 revayat-scientific build job/doc.tex --out delivery/article.pdf --engine tex --level journal --verify
 revayat-scientific build job/doc.html --out delivery/article.pdf --engine chromium --level journal --verify
+revayat-scientific build job/doc.html --out delivery/article.pdf --engine weasyprint --level journal --verify
 revayat-scientific text-order delivery/article.pdf --source job/doc.tex --json
 ```
 

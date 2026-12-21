@@ -90,6 +90,171 @@ fn test_visible_text_and_images_still_fail() {
 fn test_empty_layer_is_not_claimed_as_success() {
     refuse(blank());
 }
+
+#[test]
+fn mixed_ocr_reports_empty_pages() {
+    let x = Fixture::new();
+    let mut d = document(3);
+    for page in pages(&d).into_iter().skip(1) {
+        d.change_page_content(page, Vec::new()).unwrap();
+    }
+    x.save(d);
+    let mut summary = String::new();
+    pdf_ocr::ocr_with_backend_observed(
+        &x.source,
+        &x.output,
+        |index, _| Ok(if index == 1 { layer(None) } else { blank() }),
+        |message| summary = message.to_owned(),
+    )
+    .unwrap();
+    assert_eq!(
+        summary,
+        "OCR existing-text pages [1]; recognized pages [2]; empty pages [3]"
+    );
+    assert!(!summary.contains("OCRMarker"));
+    assert_eq!(
+        p::geometry(&p::open_pdf(&x.output, false).unwrap())
+            .unwrap()
+            .len(),
+        3
+    );
+    let prior = fs::read(&x.output).unwrap();
+    summary.clear();
+    assert!(
+        pdf_ocr::ocr_with_backend_observed(
+            &x.source,
+            &x.output,
+            |_, _| Ok(blank()),
+            |message| summary = message.to_owned()
+        )
+        .is_err()
+    );
+    assert!(summary.is_empty());
+    assert_eq!(fs::read(&x.output).unwrap(), prior);
+    let blocked = x.temp.path().join("blocked.pdf");
+    let mut called = false;
+    assert!(
+        pdf_ocr::ocr_with_backend_observed(
+            &x.source,
+            &blocked,
+            |index, _| {
+                if index == 1 {
+                    called = true;
+                    fs::create_dir(&blocked)?;
+                }
+                Ok(layer(None))
+            },
+            |message| summary = message.to_owned()
+        )
+        .is_err()
+    );
+    assert!(called);
+    assert!(summary.is_empty());
+}
+
+#[test]
+fn ocr_reuses_one_immutable_render_source() {
+    use revayat_scientific::runtime::{CommandOutput, CommandSpec};
+    use std::path::PathBuf;
+    let x = Fixture::new();
+    let mut d = document(3);
+    let ids = pages(&d);
+    for (index, id) in ids.iter().copied().enumerate().skip(1) {
+        d.change_page_content(id, Vec::new()).unwrap();
+        let page = d.get_dictionary_mut(id).unwrap();
+        page.set("Rotate", (90 * index) as i64);
+        page.set(
+            "CropBox",
+            vec![10.into(), 20.into(), 390.into(), 480.into()],
+        );
+    }
+    let expected = p::geometry(&d).unwrap();
+    x.save(d);
+    let before = fs::read(&x.source).unwrap();
+    let mut render_sources = Vec::new();
+    let tool = |spec: &CommandSpec| -> anyhow::Result<CommandOutput> {
+        if spec.args == ["--list-langs"] {
+            return Ok(CommandOutput {
+                code: 0,
+                stdout: b"eng\n".to_vec(),
+                stderr: vec![],
+            });
+        }
+        assert_eq!(spec.args[7], "textonly_pdf=1");
+        let mut layer = layer(None);
+        let page = pages(&layer)[0];
+        layer
+            .get_dictionary_mut(page)?
+            .set("MediaBox", vec![0.into(), 0.into(), 380.into(), 460.into()]);
+        layer.save(PathBuf::from(&spec.args[1]).with_extension("pdf"))?;
+        Ok(CommandOutput {
+            code: 0,
+            stdout: vec![],
+            stderr: vec![],
+        })
+    };
+    pdf_ocr::ocr_with_tools_rendered(
+        &x.source,
+        &x.output,
+        "eng",
+        72,
+        30,
+        (|| Ok(PathBuf::from("test-tesseract")), tool),
+        |path, geometry, page, _dpi, image| {
+            assert_eq!(geometry[page - 1].rect, [0., 0., 380., 460.]);
+            assert!(geometry.iter().all(|g| g.rotation == 0));
+            let bytes = fs::read(path)?;
+            render_sources.push((path.to_owned(), bytes, page));
+            fs::write(image, b"synthetic raster")?;
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(render_sources.len(), 2);
+    assert_eq!(render_sources[0].0, render_sources[1].0);
+    assert_eq!(render_sources[0].1, render_sources[1].1);
+    assert_eq!([render_sources[0].2, render_sources[1].2], [2, 3]);
+    assert!(!render_sources[0].0.exists());
+    assert_eq!(fs::read(&x.source).unwrap(), before);
+    let output = p::open_pdf(&x.output, false).unwrap();
+    assert_eq!(p::geometry(&output).unwrap(), expected);
+    for page in 2..=3 {
+        assert!(p::page_text(&output, page).unwrap().contains("OCRMarker"));
+    }
+
+    let previous = fs::read(&x.output).unwrap();
+    let mut failed_source = None;
+    assert!(
+        pdf_ocr::ocr_with_tools_rendered(
+            &x.source,
+            &x.output,
+            "eng",
+            72,
+            30,
+            (|| Ok(PathBuf::from("test-tesseract")), tool),
+            |path, _, _, _, _| {
+                failed_source = Some(path.to_owned());
+                anyhow::bail!("injected raster failure")
+            },
+        )
+        .is_err()
+    );
+    assert!(!failed_source.unwrap().exists());
+    assert_eq!(fs::read(&x.output).unwrap(), previous);
+
+    let searchable = Fixture::new();
+    searchable.save(document(1));
+    pdf_ocr::ocr_with_tools_rendered(
+        &searchable.source,
+        &searchable.output,
+        "eng",
+        72,
+        30,
+        (|| Ok(PathBuf::from("test-tesseract")), tool),
+        |_, _, _, _, _| panic!("text-only PDF must not normalize or render"),
+    )
+    .unwrap();
+}
 #[test]
 #[ignore = "requires Poppler"]
 fn test_valid_invisible_text_keeps_every_pixel_and_source_byte() {
@@ -194,6 +359,35 @@ fn test_dimension_mismatch_remains_blocking() {
         .unwrap()
         .set("MediaBox", vec![0.into(), 0.into(), 410.into(), 500.into()]);
     refuse(d);
+}
+#[test]
+fn ocr_refuses_unmapped_layer_geometry() {
+    for clipped in [false, true] {
+        let mut d = layer(None);
+        let page = pages(&d)[0];
+        let page = d.get_dictionary_mut(page).unwrap();
+        if clipped {
+            page.set("MediaBox", vec![0.into(), 0.into(), 420.into(), 520.into()]);
+            page.set(
+                "CropBox",
+                vec![10.into(), 10.into(), 410.into(), 510.into()],
+            );
+        } else {
+            page.set("MediaBox", vec![0.into(), 0.into(), 500.into(), 400.into()]);
+            page.set("Rotate", 90);
+        }
+        refuse(d);
+    }
+    let mut d = layer(None);
+    let page = pages(&d)[0];
+    d.get_dictionary_mut(page).unwrap().set(
+        "MediaBox",
+        vec![5.into(), 10.into(), 405.into(), 510.into()],
+    );
+    let x = Fixture::new();
+    x.save(painted_source());
+    pdf_ocr::ocr_with_backend(&x.source, &x.output, |_, _| Ok(d.clone())).unwrap();
+    assert!(p::pdf_text(&x.output).unwrap().contains("OCRMarker"));
 }
 #[test]
 fn test_backend_failure_and_deadline_keep_previous_output() {

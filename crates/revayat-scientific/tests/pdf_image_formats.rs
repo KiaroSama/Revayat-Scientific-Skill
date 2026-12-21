@@ -96,6 +96,45 @@ fn native_jpeg_stays_byte_identical_and_checks_encoded_dimensions() {
 }
 
 #[test]
+fn codec_rejects_truncated_valid_header() {
+    let verify = revayat_scientific::pdf_images_advanced::checked_dimensions;
+    let mut png = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 2, image::Rgb([1, 2, 3]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let png = png.into_inner();
+    assert!(verify("png", &png, (8, 2)).is_ok());
+    let idat = png.windows(4).position(|w| w == b"IDAT").unwrap();
+    let truncated = &png[..idat + 4];
+    assert_eq!(
+        image::ImageReader::with_format(Cursor::new(truncated), image::ImageFormat::Png)
+            .into_dimensions()
+            .unwrap(),
+        (8, 2)
+    );
+    assert!(verify("png", truncated, (8, 2)).is_err());
+    assert!(verify("png", &png[..png.len() - 12], (8, 2)).is_err());
+    let mut jpeg = Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(8, 2, image::Rgb([1, 2, 3]))
+        .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+        .unwrap();
+    assert!(verify("png", jpeg.get_ref(), (8, 2)).is_err());
+    assert!(verify("jpeg", jpeg.get_ref(), (8, 2)).is_ok());
+    let f = Fixture::new();
+    let mut document = Document::with_version("1.7");
+    let mut stream = image(Object::Name(b"DeviceRGB".to_vec()), 8, vec![0; 1]);
+    stream.dict.set("Filter", "DCTDecode");
+    let id = document.add_object(stream);
+    f.save(wrap(document, &[id], None));
+    let directory = f.temp.path().join("images");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("images.json"), b"prior").unwrap();
+    let error = content::extract_images(&f.source, &directory).unwrap_err();
+    assert!(!error.to_string().contains("Poppler"));
+    assert_eq!(fs::read(directory.join("images.json")).unwrap(), b"prior");
+}
+
+#[test]
 fn simple_soft_mask_adds_a_white_preview_and_preserves_both_streams() {
     let f = Fixture::new();
     let mut document = Document::with_version("1.7");

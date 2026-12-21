@@ -6,6 +6,117 @@ use revayat_scientific::{pdf as p, pdf_navigation as n};
 use std::fs;
 #[path = "support/pdf_encryption.rs"]
 mod encryption;
+
+#[test]
+fn page_geometry_guards_user_unit() {
+    let x = Fixture::new();
+    let mut d = document(1);
+    let id = pages(&d)[0];
+    let page = d.get_dictionary_mut(id).unwrap();
+    page.set(
+        "CropBox",
+        vec![10.into(), 20.into(), 380.into(), 450.into()],
+    );
+    page.set("Rotate", 90);
+    let expected = p::geometry(&d).unwrap();
+    d.get_dictionary_mut(id).unwrap().set("UserUnit", 1_i64);
+    assert_eq!(p::geometry(&d).unwrap(), expected);
+    for unit in [
+        2.into(),
+        0.into(),
+        Object::Real(f32::INFINITY),
+        Object::Name(b"Wrong".to_vec()),
+    ] {
+        d.get_dictionary_mut(id)
+            .unwrap()
+            .set("UserUnit", unit.clone());
+        assert!(p::geometry(&d).is_err());
+        if !matches!(unit, Object::Real(_)) {
+            x.save(d.clone());
+            x.previous();
+            assert!(
+                p::extract_pages(&x.source, &x.output, 1, 1)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("UserUnit")
+            );
+            x.preserved();
+        }
+    }
+}
+
+#[test]
+fn page_tree_rejects_wrong_parents() {
+    let x = Fixture::new();
+    let mut d = document(2);
+    let ids = pages(&d);
+    let root = d
+        .catalog()
+        .unwrap()
+        .get(b"Pages")
+        .unwrap()
+        .as_reference()
+        .unwrap();
+    let branches: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            let parent = d.add_object(dictionary! {
+                "Type" => "Pages", "Parent" => root, "Count" => 1,
+                "Kids" => vec![Object::Reference(*id)],
+                "MediaBox" => vec![0.into(), 0.into(), 320.into(), 480.into()],
+            });
+            let page = d.get_object_mut(*id).unwrap().as_dict_mut().unwrap();
+            page.set("Parent", parent);
+            page.remove(b"MediaBox");
+            parent
+        })
+        .collect();
+    d.get_object_mut(root).unwrap().as_dict_mut().unwrap().set(
+        "Kids",
+        branches
+            .iter()
+            .copied()
+            .map(Object::Reference)
+            .collect::<Vec<_>>(),
+    );
+    x.save(d.clone());
+    let valid = p::open_pdf(&x.source, false).unwrap();
+    let expected = p::geometry(&valid).unwrap();
+    assert_eq!(expected[0].mediabox, [0., 0., 320., 480.]);
+    p::extract_pages(&x.source, &x.output, 1, 2).unwrap();
+    assert_eq!(
+        p::geometry(&p::open_pdf(&x.output, false).unwrap()).unwrap(),
+        expected
+    );
+
+    for (id, parent) in [
+        (ids[0], None),
+        (ids[0], Some(branches[1])),
+        (branches[0], Some(branches[1])),
+        (root, Some(branches[1])),
+    ] {
+        let mut malformed = d.clone();
+        let node = malformed.get_object_mut(id).unwrap().as_dict_mut().unwrap();
+        if let Some(parent) = parent {
+            node.set("Parent", parent);
+        } else {
+            node.remove(b"Parent");
+        }
+        assert!(
+            p::page_ids(&malformed).is_err(),
+            "accepted wrong parent for {id:?}"
+        );
+        x.save(malformed);
+        x.previous();
+        assert!(
+            p::open_pdf(&x.source, false).is_err(),
+            "accepted wrong parent for {id:?}"
+        );
+        assert!(p::extract_pages(&x.source, &x.output, 1, 2).is_err());
+        x.preserved();
+    }
+}
+
 #[test]
 fn test_all_transforms_use_the_same_encryption_signature_xfa_admission() {
     for kind in [

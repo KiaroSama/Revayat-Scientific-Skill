@@ -7,7 +7,7 @@ mod transaction;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use lopdf::{Document, Object, ObjectId, dictionary};
-pub(crate) use render::{FrozenPdf, render_region_stage};
+pub(crate) use render::{FrozenPdf, crop_pixel_bounds, render_region_stage};
 pub use render::{render_page, render_region, render_sample_set};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -57,6 +57,7 @@ pub fn rectangle(object: &Object) -> Result<[f64; 4]> {
 fn walk_pages(
     doc: &Document,
     id: ObjectId,
+    parent: Option<ObjectId>,
     seen: &mut HashSet<ObjectId>,
     pages: &mut Vec<ObjectId>,
     depth: usize,
@@ -66,8 +67,15 @@ fn walk_pages(
         "cyclic or excessive page tree"
     );
     let d = doc.get_dictionary(id)?;
+    let backlink = d
+        .get(b"Parent")
+        .ok()
+        .filter(|value| !matches!(value, Object::Null))
+        .map(Object::as_reference)
+        .transpose()?;
+    ensure!(backlink == parent, "page tree parent mismatch at {id:?}");
     match d.get(b"Type")?.as_name()? {
-        b"Page" => {
+        b"Page" if parent.is_some() => {
             pages.push(id);
             ensure!(pages.len() <= MAX_PDF_PAGES, "PDF exceeds page limit");
             Ok(1)
@@ -75,7 +83,7 @@ fn walk_pages(
         b"Pages" => {
             let mut count = 0;
             for child in nav::resolved(doc, d.get(b"Kids")?)?.as_array()? {
-                count += walk_pages(doc, child.as_reference()?, seen, pages, depth + 1)?;
+                count += walk_pages(doc, child.as_reference()?, Some(id), seen, pages, depth + 1)?;
             }
             ensure!(
                 d.get(b"Count")?.as_i64()? == count as i64,
@@ -89,7 +97,7 @@ fn walk_pages(
 pub fn page_ids(doc: &Document) -> Result<Vec<ObjectId>> {
     let root = doc.catalog()?.get(b"Pages")?.as_reference()?;
     let mut pages = Vec::new();
-    walk_pages(doc, root, &mut HashSet::new(), &mut pages, 0)?;
+    walk_pages(doc, root, None, &mut HashSet::new(), &mut pages, 0)?;
     ensure!(!pages.is_empty(), "PDF has no pages");
     Ok(pages)
 }
@@ -98,6 +106,15 @@ pub fn geometry(doc: &Document) -> Result<Vec<PageGeometry>> {
         .into_iter()
         .enumerate()
         .map(|(i, id)| {
+            if let Ok(unit) = doc.get_dictionary(id)?.get(b"UserUnit") {
+                ensure!(
+                    matches!(
+                        nav::resolved(doc, unit)?,
+                        Object::Integer(1) | Object::Real(1.0)
+                    ),
+                    "unsupported PDF UserUnit; page geometry requires unit scale"
+                );
+            }
             let media = rectangle(
                 pdf_forms::inherited(doc, id, b"MediaBox")?.context("page missing MediaBox")?,
             )?;
@@ -184,21 +201,35 @@ pub fn merge_pdfs(sources: &[PathBuf], destination: &Path) -> Result<()> {
 pub fn merge_pdfs_observed(
     sources: &[PathBuf],
     destination: &Path,
+    observer: impl FnMut(PdfBoundary, &Path) -> Result<()>,
+) -> Result<()> {
+    merge_pdfs_with_limits(sources, destination, AdmissionLimits::default(), observer)
+}
+pub fn merge_pdfs_with_limits(
+    sources: &[PathBuf],
+    destination: &Path,
+    limits: AdmissionLimits,
     mut observer: impl FnMut(PdfBoundary, &Path) -> Result<()>,
 ) -> Result<()> {
+    let limits = limits.validate()?;
     ensure!(
         (1..=1000).contains(&sources.len()),
         "merge needs 1..1000 input PDFs"
     );
     publication::validate_destination(destination, sources)?;
     let inputs = SourceSnapshot::capture(sources)?;
-    let mut docs = Vec::new();
+    let mut result = Document::with_version("1.7");
+    let pages_root = result.new_object_id();
+    let catalog = result.new_object_id();
+    let mut kids = Vec::new();
+    let mut top_outlines = Vec::new();
+
     let mut expected = Vec::new();
     let mut links = Vec::new();
     let mut outlines = Vec::new();
     for source in sources {
         observer(PdfBoundary::SourceCaptured, source)?;
-        let doc = inputs.open_pdf(source, true, AdmissionLimits::default())?;
+        let mut doc = inputs.open_pdf(source, true, limits)?;
         ensure!(
             pdf_forms::widgets(&doc)?.is_empty()
                 && !doc.catalog()?.has(b"AcroForm")
@@ -207,25 +238,33 @@ pub fn merge_pdfs_observed(
         );
         let ids = page_ids(&doc)?;
         let offset = expected.len();
-        links.extend(nav::links(&doc, 0, ids.len() - 1, offset)?);
-        outlines.extend(nav::outlines(&doc, offset)?.0);
+        ensure!(
+            offset
+                .checked_add(ids.len())
+                .is_some_and(|sum| sum <= limits.max_pages),
+            "merged PDF exceeds page limit"
+        );
+        ensure!(
+            result
+                .objects
+                .len()
+                .checked_add(doc.objects.len())
+                .and_then(|n| n.checked_add(2))
+                .is_some_and(|n| n <= limits.max_objects),
+            "merged PDF exceeds object limit"
+        );
+        let source_links = nav::links(&doc, 0, ids.len() - 1, offset)?;
+        let source_outlines = nav::outlines(&doc, offset)?.0;
+        ensure!(
+            !source_links
+                .iter()
+                .chain(&source_outlines)
+                .any(|row| row["navigation"].get("uri_base").is_some()),
+            "merge cannot preserve a relative URI or its base"
+        );
+        links.extend(source_links);
+        outlines.extend(source_outlines);
         expected.extend(geometry(&doc)?);
-        docs.push(doc);
-    }
-    ensure!(
-        expected.len() <= MAX_PDF_PAGES,
-        "merged PDF exceeds page limit"
-    );
-    for (i, p) in expected.iter_mut().enumerate() {
-        p.page = i + 1;
-    }
-    let mut result = Document::with_version("1.7");
-    let pages_root = result.new_object_id();
-    let catalog = result.new_object_id();
-    let mut kids = Vec::new();
-    let mut top_outlines = Vec::new();
-    for mut doc in docs {
-        let ids = page_ids(&doc)?;
         materialize_page_inheritance(&mut doc, &ids)?;
         doc.renumber_objects_with(result.max_id + 1);
         result.max_id = doc.max_id;
@@ -239,6 +278,9 @@ pub fn merge_pdfs_observed(
         }
         result.objects.extend(doc.objects);
     }
+    for (i, page) in expected.iter_mut().enumerate() {
+        page.page = i + 1;
+    }
     result.objects.insert(
         pages_root,
         Object::Dictionary(
@@ -247,6 +289,14 @@ pub fn merge_pdfs_observed(
     );
     let mut root = dictionary! {"Type"=>"Catalog","Pages"=>pages_root};
     if !top_outlines.is_empty() {
+        ensure!(
+            result
+                .objects
+                .len()
+                .checked_add(2)
+                .is_some_and(|n| n <= limits.max_objects),
+            "merged PDF exceeds object limit"
+        );
         let outline_root = result.new_object_id();
         for (i, id) in top_outlines.iter().enumerate() {
             let d = result.get_object_mut(*id)?.as_dict_mut()?;
@@ -321,6 +371,15 @@ pub fn extract_pages_observed(
         p.page = i + 1;
     }
     let selected = all[first - 1..last].to_vec();
+    if selected.len() != all.len() && doc.catalog()?.has(b"AcroForm") {
+        ensure!(
+            pdf_forms::widgets(&doc)?
+                .iter()
+                .all(|w| (first..=last).contains(&(w.page + 1))),
+            "page selection would leave omitted form widgets"
+        );
+    }
+    let expected_outlines = nav::selected_outlines(&doc, &selected, 0)?.0;
     materialize_page_inheritance(&mut doc, &selected)?;
     let root = doc.new_object_id();
     for id in &selected {
@@ -329,7 +388,6 @@ pub fn extract_pages_observed(
     doc.objects.insert(root,Object::Dictionary(dictionary!{"Type"=>"Pages","Kids"=>selected.iter().copied().map(Object::Reference).collect::<Vec<_>>(),"Count"=>selected.len() as i64}));
     let catalog = doc.catalog_mut()?;
     catalog.set("Pages", root);
-    catalog.remove(b"Outlines");
     catalog.remove(b"PageLabels");
     catalog.remove(b"OpenAction");
     catalog.remove(b"AA");
@@ -343,6 +401,10 @@ pub fn extract_pages_observed(
             ensure!(
                 nav::links(d, 0, selected.len() - 1, 0)? == expected_links,
                 "staged extraction changed page links"
+            );
+            ensure!(
+                nav::outlines(d, 0)?.0 == expected_outlines,
+                "staged extraction changed bookmarks"
             );
             Ok(())
         },
@@ -399,35 +461,44 @@ pub fn page_text(doc: &Document, page: usize) -> Result<String> {
     crate::pdf_content::page_text(doc, ids[page - 1])
 }
 pub fn pdf_text(source: &Path) -> Result<String> {
-    let doc = open_pdf(source, false)?;
-    let mut result = String::new();
-    for n in 1..=page_ids(&doc)?.len() {
-        result.push_str(&page_text(&doc, n)?);
-        result.push('\n');
-        ensure!(result.len() <= 64 * 1024 * 1024, "PDF text exceeds 64 MiB");
-    }
-    Ok(result)
+    bulk_text(source, false)
 }
 /// Decoded Unicode in content-stream order, without geometric/bidi recovery.
 pub fn stored_pdf_text(source: &Path) -> Result<String> {
+    bulk_text(source, true)
+}
+fn bulk_text(source: &Path, stored: bool) -> Result<String> {
     let doc = open_pdf(source, false)?;
     let mut result = String::new();
-    for id in page_ids(&doc)? {
-        result.push_str(&crate::pdf_content::stored_page_text(&doc, id)?);
+    for (id, g) in page_ids(&doc)?.into_iter().zip(geometry(&doc)?) {
+        let parsed = crate::pdf_content::parse_at(&doc, id, &g)?;
+        if stored {
+            result.push_str(&parsed.text);
+        } else {
+            result.push_str(&crate::pdf_content::logical(&doc, &parsed)?);
+        }
         result.push('\n');
         ensure!(result.len() <= 64 * 1024 * 1024, "PDF text exceeds 64 MiB");
     }
     Ok(result)
 }
 pub fn extract_text(source: &Path, destination: &Path) -> Result<()> {
+    extract_text_observed(source, destination, |_| Ok(()))
+}
+pub fn extract_text_observed(
+    source: &Path,
+    destination: &Path,
+    mut page_decoded: impl FnMut(usize) -> Result<()>,
+) -> Result<()> {
     let inputs = SourceSnapshot::capture(&[source.to_owned()])?;
     let d = inputs.open_pdf(source, false, AdmissionLimits::default())?;
     let mut pages = Vec::new();
     let mut text_bytes = 0usize;
-    for g in geometry(&d)? {
-        let text = page_text(&d, g.page)?;
-        let source_stream_text =
-            crate::pdf_content::stored_page_text(&d, page_ids(&d)?[g.page - 1])?;
+    for (id, g) in page_ids(&d)?.into_iter().zip(geometry(&d)?) {
+        let parsed = crate::pdf_content::parse_at(&d, id, &g)?;
+        page_decoded(g.page)?;
+        let text = crate::pdf_content::logical(&d, &parsed)?;
+        let source_stream_text = parsed.text;
         text_bytes = text_bytes
             .saturating_add(text.len())
             .saturating_add(source_stream_text.len());

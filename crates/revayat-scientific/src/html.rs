@@ -18,7 +18,10 @@ pub(crate) const VOID: &str =
 const INERT: &str = "script style head title pre code kbd samp math";
 const TEXT_EXCLUDED: &str = "head title script style";
 const BREAKS: &str = "address article aside blockquote br caption dd div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol option p pre section table tbody td textarea tfoot th thead tr ul xmp";
-const BIDI_BLOCKS: &str = "details listing menu search";
+fn block(n: &HtmlNode) -> bool {
+    member(BREAKS, &n.tag)
+        || (n.namespace == "html" && member("details listing menu search", &n.tag))
+}
 const RCDATA: &str = "textarea title";
 const RAWTEXT: &str = "script style xmp iframe noembed noframes";
 const FOREIGN_BREAKOUT: &str = "b big blockquote body br center code dd div dl dt em embed h1 h2 h3 h4 h5 h6 head hr i img li listing menu meta nobr ol p pre ruby s small span strong strike sub sup table tt u ul var";
@@ -40,6 +43,7 @@ pub struct HtmlNode {
     pub protected: bool,
     pub text_excluded: bool,
     preserve_bidi_newlines: bool,
+    isolate_start: usize,
 }
 impl HtmlNode {
     pub fn attr(&self, name: &str) -> &str {
@@ -59,6 +63,7 @@ pub struct ParsedHtml {
     pub raw: String,
     pub text: String,
     pub nodes: Vec<HtmlNode>,
+    images: Vec<(usize, String)>,
     pub comments: Vec<(usize, usize)>,
     waiver_comments: Vec<(usize, usize)>,
     pub protected: Vec<(usize, usize)>,
@@ -67,7 +72,7 @@ pub struct ParsedHtml {
     pub isolates: Vec<Isolate>,
     pub(crate) stack: Vec<usize>,
     entities: Vec<Entity>,
-    markup: Vec<(usize, usize)>,
+    isolate_tokens: Vec<(usize, usize)>,
     text_tokens: Vec<(usize, usize)>,
     lint_tokens: Vec<(usize, usize)>,
     bidi_tokens: Vec<(usize, usize, bool, bool)>,
@@ -81,6 +86,7 @@ impl ParsedHtml {
             raw: text.into(),
             text: String::new(),
             nodes: Vec::new(),
+            images: Vec::new(),
             comments: Vec::new(),
             waiver_comments: Vec::new(),
             protected: Vec::new(),
@@ -89,7 +95,7 @@ impl ParsedHtml {
             isolates: Vec::new(),
             stack: Vec::new(),
             entities: Vec::new(),
-            markup: Vec::new(),
+            isolate_tokens: Vec::new(),
             text_tokens: Vec::new(),
             lint_tokens: Vec::new(),
             bidi_tokens: Vec::new(),
@@ -121,6 +127,9 @@ impl ParsedHtml {
             p.nodes[i].content = p.normalized_offset(p.nodes[i].content);
             p.nodes[i].end = p.normalized_offset(p.nodes[i].end);
             p.nodes[i].content_end = p.normalized_offset(p.nodes[i].content_end);
+        }
+        for i in 0..p.images.len() {
+            p.images[i].0 = p.normalized_offset(p.images[i].0);
         }
         p.protected.sort_unstable();
         Ok(p)
@@ -181,11 +190,7 @@ impl ParsedHtml {
         (text, segments)
     }
     pub fn image_references(&self) -> Vec<(usize, String)> {
-        self.nodes
-            .iter()
-            .filter(|n| n.tag == "img" && !n.attr("src").is_empty())
-            .map(|n| (n.start, n.attr("src").into()))
-            .collect()
+        self.images.clone()
     }
     pub(crate) fn namespace_for(&self, tag: &str) -> String {
         let parent = self.stack.last().map(|&i| &self.nodes[i]);
@@ -215,15 +220,16 @@ impl ParsedHtml {
         let n = self.nodes[index].clone();
         self.nodes[index].end = end;
         self.nodes[index].content_end = content_end;
-        if member(BREAKS, &n.tag) || n.protected || n.identity {
+        if block(&n) || n.protected || n.identity {
             self.lint_tokens.push((end, end));
         }
         if !n.text_excluded {
-            let block = member(BREAKS, &n.tag);
+            let block = block(&n);
             if block {
                 self.text_tokens.push((end, end));
+                self.isolate_tokens.push((end, end));
             }
-            if block || (n.namespace == "html" && member(BIDI_BLOCKS, &n.tag)) {
+            if block {
                 self.bidi_tokens.push((end, end, false, false));
             }
         }
@@ -233,30 +239,19 @@ impl ParsedHtml {
         if n.protected {
             self.protected.push((n.content, content_end));
         }
-        if n.isolate && !n.identity {
-            let mut ignored = self.identity.clone();
-            ignored.extend(
-                self.markup
-                    .iter()
-                    .copied()
-                    .filter(|&(a, b)| a < content_end && b > n.content),
-            );
-            ignored.sort_unstable();
+        if n.isolate && !n.identity && !n.text_excluded {
             let mut body = String::new();
-            let mut cursor = n.content;
-            for (a, b) in ignored {
-                if b <= cursor || a >= content_end {
-                    continue;
+            for &(a, b) in &self.isolate_tokens[n.isolate_start..] {
+                if a == b {
+                    body.push(' ');
+                } else {
+                    body.push_str(&decode(&self.raw[a..b]));
                 }
-                body.push_str(&self.raw[cursor..a.max(cursor)]);
-                body.push(' ');
-                cursor = b.min(content_end);
             }
-            body.push_str(&self.raw[cursor..content_end]);
             self.isolates.push(Isolate {
                 start: n.start,
                 end,
-                body: decode(&body),
+                body,
             });
         }
         if n.identity || !member("fa fa-ir en en-us en-gb", &n.language) {
@@ -264,13 +259,15 @@ impl ParsedHtml {
         }
     }
     fn markup(&mut self, start: usize, end: usize) {
-        self.markup.push((start, end));
         self.protected.push((start, end));
     }
     fn record_text(&mut self, start: usize, end: usize) {
         let node = self.stack.last().map(|&i| &self.nodes[i]);
         if node.is_none_or(|n| !n.text_excluded) {
             self.text_tokens.push((start, end));
+            if node.is_none_or(|n| !n.identity && member("fa fa-ir en en-us en-gb", &n.language)) {
+                self.isolate_tokens.push((start, end));
+            }
             if start != end
                 && node.is_none_or(|n| {
                     n.namespace != "html" || !member("iframe noembed noframes", &n.tag)
@@ -372,6 +369,7 @@ impl ParsedHtml {
             attrs.get("style").map_or("", String::as_str),
             parent.is_some_and(|p| p.preserve_bidi_newlines),
         );
+        let picture_source = tag == "source" && parent.is_some_and(|p| p.tag == "picture");
         let node = HtmlNode {
             namespace,
             tag,
@@ -386,6 +384,7 @@ impl ParsedHtml {
             text_excluded: false,
             protected: false,
             preserve_bidi_newlines,
+            isolate_start: self.isolate_tokens.len(),
         };
         let mut node = node;
         node.text_excluded = member(TEXT_EXCLUDED, &node.tag)
@@ -396,21 +395,34 @@ impl ParsedHtml {
             || !member("fa fa-ir", &language)
             || node.attrs.contains_key("hidden")
             || parent.is_some_and(|p| p.protected);
-        if member(BREAKS, &node.tag) || node.protected || node.identity {
+        if block(&node) || node.protected || node.identity {
             self.lint_tokens.push((start, start));
         }
         if !node.text_excluded {
-            let block = member(BREAKS, &node.tag);
+            let block = block(&node);
             if block {
                 self.text_tokens.push((start, start));
+                self.isolate_tokens.push((start, start));
             }
-            if block || (node.namespace == "html" && member(BIDI_BLOCKS, &node.tag)) {
+            if block {
                 self.bidi_tokens.push((start, start, false, false));
             }
         }
         let foreign = node.namespace != "html";
         let push = foreign || !member(VOID, &node.tag);
         let i = self.nodes.len();
+        if node.tag == "img" || picture_source {
+            if node.tag == "img" && !node.attr("src").is_empty() {
+                self.images
+                    .push((start, node.attr("src").trim().to_owned()));
+            }
+            for candidate in crate::resource_preflight::srcset_urls(node.attr("srcset"))? {
+                self.images.push((start, candidate));
+            }
+            if self.images.len() > MAX_ELEMENTS {
+                bail!("HTML image candidate count exceeds limit");
+            }
+        }
         self.nodes.push(node);
         self.markup(start, end);
         if push {
@@ -710,6 +722,7 @@ pub struct HtmlSource {
     pub html: ParsedHtml,
     waivers: BTreeMap<usize, BTreeSet<String>>,
     newlines: Vec<u32>,
+    physical_newlines: Vec<u32>,
 }
 impl HtmlSource {
     pub fn load(path: &Path) -> Result<Self> {
@@ -722,12 +735,14 @@ impl HtmlSource {
             .match_indices('\n')
             .map(|(pos, _)| pos as u32)
             .collect();
+        let physical_newlines = crate::source::query::physical_newlines(text);
         let mut waivers: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
         let re = Regex::new(r"fa-lint:\s*allow\s+([\w-]+)")?;
         for &(a, b) in &html.waiver_comments {
             for m in re.captures_iter(&html.text[a..b]) {
                 let pos = html.original_offset(a + m.get(0).expect("match").start());
-                let line = 1 + newlines.partition_point(|&newline| (newline as usize) < pos);
+                let line =
+                    1 + physical_newlines.partition_point(|&newline| (newline as usize) < pos);
                 waivers.entry(line).or_default().insert(m[1].into());
             }
         }
@@ -736,6 +751,7 @@ impl HtmlSource {
             html,
             waivers,
             newlines,
+            physical_newlines,
         })
     }
     pub fn line_of(&self, pos: usize) -> usize {
@@ -761,7 +777,10 @@ impl HtmlSource {
             .any(|&(a, b)| a <= pos && pos < b)
     }
     pub fn suppressed(&self, pos: usize, check: &str) -> bool {
-        let line = self.line_of(pos);
+        let pos = self.html.original_offset(pos).min(self.html.raw.len());
+        let line = 1 + self
+            .physical_newlines
+            .partition_point(|&newline| (newline as usize) < pos);
         [line, line.saturating_sub(1)].iter().any(|l| {
             self.waivers
                 .get(l)

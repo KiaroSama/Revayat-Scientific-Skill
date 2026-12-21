@@ -3,8 +3,10 @@
 `docx-content.json` is an original, redistributable scientific-document scenario:
 Persian and English runs, bold/italic typography, explicit RTL/language metadata,
 non-A4 portrait and landscape sections, a table, headers/footers and an image.
-`test_docx.py` generates its small PNG and DOCX in a temporary directory with a
-Persian/space-containing path. It compares source hashes, untouched archive-member
+The [`docx_native`](../../crates/revayat-scientific/tests/docx_native.rs) integration
+target uses the [DOCX fixture helpers](../../crates/revayat-scientific/tests/docx_native/docx.rs)
+to generate a small PNG and DOCX in a temporary path with Persian letters and spaces.
+It compares source hashes, untouched archive-member
 bytes, image bytes and section geometry after an actual targeted text edit.
 
 The compact ZIP fixture in the same test isolates malicious archive names, DTDs,

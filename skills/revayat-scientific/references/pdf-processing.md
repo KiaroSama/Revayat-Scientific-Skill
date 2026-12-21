@@ -27,7 +27,9 @@ rotation, plus AcroForm names, field types (`Tx`, `Btn`, `Ch`, `Sig`), values,
 flags, choices, widget rectangles and decoded button states. It reports signature
 presence, XFA and embedded file counts. Inspection does not authenticate signatures,
 execute attachments or certify PDF conformance. Page boxes use PDF coordinates;
-reviewed crop-map rectangles use displayed top-left page coordinates.
+reviewed crop-map rectangles use displayed top-left page coordinates. Pages with
+invalid or non-unit `UserUnit` values are refused because physical scaling is
+unsupported.
 
 Text uses glyph geometry and Unicode bidi runs to recover logical baseline order,
 with marked-content `ActualText` authoritative. Font CID widths, text matrices,
@@ -140,7 +142,9 @@ refuses all path painting, shadings, images, external graphics states and nested
 Form painting. Checking invisible text alone would allow a malicious background
 to cover scientific source content. Accepted text is grafted as a Form without
 rewriting source image streams; rotation and nonzero crop offsets are retained.
-Empty recognition is not claimed as success. Recognition accuracy requires review.
+Empty recognition is not claimed as success. A successful output reports existing
+text, newly recognized text and empty pages by page number for visual review.
+Recognition accuracy requires review.
 
 Inputs are regular unlinked unencrypted PDFs, at most 512 MiB, 10,000 pages and
 200,000 object IDs. Missing/corrupt cross references, inconsistent page trees,
@@ -154,3 +158,5 @@ Every named output batch is staged and validated before atomic publication.
 Protected sources, aliases, symlink/reparse components, case collisions and foreign
 output revisions are checked by the common native publication layer. A late input,
 validation or publication failure preserves the previous approved delivery.
+
+When inspecting a signature widget, `signed` records whether a signature dictionary is present. It does not verify the signature or expose its contents. A multiple-choice list can report an array of selected strings. Filling multiple selections and modifying signature-bearing files remain unsupported. Include every widget page when selecting pages from a form.

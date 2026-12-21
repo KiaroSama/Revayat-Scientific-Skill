@@ -46,18 +46,40 @@ pub fn plain_path(path: &Path) -> Result<()> {
 }
 
 pub fn reviewed_dark_original(source: &Path) -> Result<bool> {
-    let review = source.with_file_name(format!(
+    Ok(review_observed(source, None, || Ok(()))?.is_some())
+}
+
+fn review_observed(
+    source: &Path,
+    admitted: Option<&identity::Fingerprint>,
+    before_read: impl FnOnce() -> Result<()>,
+) -> Result<Option<(PathBuf, identity::Fingerprint)>> {
+    let review = review_path(source)?;
+    plain_path(&review)?;
+    if !review.try_exists()? {
+        return Ok(None);
+    }
+    read_review(source, admitted, before_read, review)
+}
+
+pub(crate) fn review_path(source: &Path) -> Result<PathBuf> {
+    Ok(source.with_file_name(format!(
         "{}.review.json",
         source
             .file_name()
             .context("image filename missing")?
             .to_string_lossy()
-    ));
-    plain_path(&review)?;
-    if !review.exists() {
-        return Ok(false);
-    }
+    )))
+}
+
+fn read_review(
+    source: &Path,
+    admitted: Option<&identity::Fingerprint>,
+    before_read: impl FnOnce() -> Result<()>,
+    review: PathBuf,
+) -> Result<Option<(PathBuf, identity::Fingerprint)>> {
     let fingerprint = identity::file_identity(&review, Some(MAX_REVIEW_BYTES))?;
+    before_read()?;
     let mut raw = Vec::new();
     fs::File::open(&review)?
         .take(MAX_REVIEW_BYTES + 1)
@@ -65,6 +87,11 @@ pub fn reviewed_dark_original(source: &Path) -> Result<bool> {
     ensure!(
         raw.len() as u64 <= MAX_REVIEW_BYTES,
         "dark-image review exceeds 16 KiB"
+    );
+    ensure!(
+        raw.len() as u64 == fingerprint.size
+            && format!("{:x}", Sha256::digest(&raw)) == fingerprint.sha256,
+        "dark-image review bytes changed during validation"
     );
     let record: DarkReview =
         serde_json::from_slice(&raw).context("invalid dark-image review JSON or schema")?;
@@ -79,15 +106,22 @@ pub fn reviewed_dark_original(source: &Path) -> Result<bool> {
             && (1..=4096).contains(&record.note.trim().chars().count()),
         "invalid dark-image review schema or decision"
     );
+    plain_path(source)?;
+    let current = identity::file_identity(source, Some(MAX_IMAGE_BYTES))?;
+    ensure!(
+        admitted.is_none_or(|original| original == &current),
+        "image changed after decoding"
+    );
+    ensure!(
+        record.sha256 == current.sha256,
+        "dark-image review is stale; compare the current original again"
+    );
+    plain_path(&review)?;
     ensure!(
         fingerprint == identity::file_identity(&review, Some(MAX_REVIEW_BYTES))?,
         "review changed during validation"
     );
-    ensure!(
-        record.sha256 == identity::file_identity(source, Some(MAX_IMAGE_BYTES))?.sha256,
-        "dark-image review is stale; compare the current original again"
-    );
-    Ok(true)
+    Ok(Some((review, fingerprint)))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -103,6 +137,7 @@ pub struct Inspection {
     pub requires_review: bool,
 }
 struct Raster {
+    format: ImageFormat,
     source: identity::Fingerprint,
     pixels: image::RgbImage,
     thumbnail: Option<image::RgbImage>,
@@ -117,7 +152,7 @@ struct Raster {
 
 /// Delete IFD0 Orientation without relocating any referenced EXIF payload.
 /// Offsets stay absolute within the TIFF block; only directory entries move.
-fn remove_exif_orientation(data: &mut [u8]) -> Result<bool> {
+fn remove_exif_orientation(data: &mut [u8], swap_axes: bool) -> Result<bool> {
     ensure!(data.len() >= 8, "truncated EXIF metadata");
     let little = match &data[..4] {
         b"II\x2a\0" => true,
@@ -147,10 +182,32 @@ fn remove_exif_orientation(data: &mut [u8]) -> Result<bool> {
         .context("EXIF directory overflow")?;
     ensure!(end + 4 <= data.len(), "EXIF directory exceeds bounds");
     let mut orientation = None;
+    let mut resolution = [None; 2];
     for i in 0..count {
-        if u16_at(start + 2 + i * 12)? == 274 {
+        let pos = start + 2 + i * 12;
+        let tag = u16_at(pos)?;
+        if matches!(tag, 282 | 283) {
+            ensure!(
+                resolution[usize::from(tag - 282)]
+                    .replace(pos + 8)
+                    .is_none(),
+                "duplicate EXIF resolution"
+            );
+        }
+        if tag == 274 {
             ensure!(orientation.is_none(), "duplicate EXIF orientation");
             orientation = Some(start + 2 + i * 12);
+        }
+    }
+    if swap_axes {
+        match resolution {
+            [Some(x), Some(y)] => {
+                for k in 0..4 {
+                    data.swap(x + k, y + k);
+                }
+            }
+            [None, None] => {}
+            _ => anyhow::bail!("incomplete EXIF resolution axes"),
         }
     }
     let next: [u8; 4] = data[end..end + 4].try_into()?;
@@ -236,6 +293,13 @@ fn load_observed(
         if let Some(d) = density {
             ensure!(d.xppu > 0 && d.yppu > 0, "invalid image density metadata");
         }
+    }
+    if format == ImageFormat::WebP {
+        let webp = image::codecs::webp::WebPDecoder::new(Cursor::new(&raw))?;
+        ensure!(
+            !webp.has_animation(),
+            "animated WebP requires reviewed extraction"
+        );
     }
     if format == ImageFormat::Gif {
         let mut decoder = gif::DecodeOptions::new().read_info(Cursor::new(&raw))?;
@@ -332,8 +396,7 @@ fn load_observed(
             cursor += length + 2;
         }
     }
-    if density.is_none()
-        && let Some(ref data) = exif
+    if let Some(ref data) = exif
         && let Ok(tags) = exif::Reader::new().read_raw(data.clone())
     {
         let value = |tag| {
@@ -352,27 +415,55 @@ fn load_observed(
                 .get_field(exif::Tag::ResolutionUnit, exif::In::PRIMARY)
                 .and_then(|f| f.value.get_uint(0))
                 .unwrap_or(2);
-            let scale = if unit == 3 { 100. } else { 1. / 0.0254 };
-            density = Some(png::PixelDimensions {
-                xppu: (x * scale).round() as u32,
-                yppu: (y * scale).round() as u32,
-                unit: png::Unit::Meter,
-            });
+            let (scale, unit) = match unit {
+                1 => (1., png::Unit::Unspecified),
+                2 => (1. / 0.0254, png::Unit::Meter),
+                3 => (100., png::Unit::Meter),
+                _ => anyhow::bail!("invalid EXIF resolution unit"),
+            };
+            let pixels = |v: f64| -> Result<u32> {
+                let rounded = (v * scale).round();
+                ensure!(
+                    (1.0..=u32::MAX as f64).contains(&rounded),
+                    "EXIF density outside PNG range"
+                );
+                Ok(rounded as u32)
+            };
+            let exif_dims = png::PixelDimensions {
+                xppu: pixels(x)?,
+                yppu: pixels(y)?,
+                unit,
+            };
+            if let Some(d) = density {
+                let same_ratio = u64::from(d.xppu) * u64::from(exif_dims.yppu)
+                    == u64::from(d.yppu) * u64::from(exif_dims.xppu);
+                ensure!(
+                    if d.unit == png::Unit::Meter && unit == png::Unit::Meter {
+                        d.xppu == exif_dims.xppu && d.yppu == exif_dims.yppu
+                    } else {
+                        same_ratio
+                    },
+                    "conflicting density declarations"
+                );
+            }
+            if density.is_none_or(|d| d.unit == png::Unit::Unspecified) {
+                density = Some(exif_dims);
+            }
         }
     }
-    if let Some(ref mut data) = exif
-        && !remove_exif_orientation(data)?
-    {
-        exif = None;
-    }
-    if matches!(
+    let swap_axes = matches!(
         orientation,
         Orientation::Rotate90
             | Orientation::Rotate270
             | Orientation::Rotate90FlipH
             | Orientation::Rotate270FlipH
-    ) && let Some(ref mut d) = density
+    );
+    if let Some(ref mut data) = exif
+        && !remove_exif_orientation(data, swap_axes)?
     {
+        exif = None;
+    }
+    if swap_axes && let Some(ref mut d) = density {
         std::mem::swap(&mut d.xppu, &mut d.yppu);
     }
     let mut decoded = DynamicImage::from_decoder(decoder)?;
@@ -383,6 +474,7 @@ fn load_observed(
         "image changed while decoding"
     );
     Ok(Raster {
+        format,
         source: before,
         pixels,
         thumbnail,
@@ -470,10 +562,47 @@ fn stats(raster: &Raster) -> (f64, f64) {
     (sum as f64 / (3. * n), black as f64 / n)
 }
 pub fn inspect(source: &Path) -> Result<Inspection> {
+    inspect_observed(source, |_| Ok(()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum InspectionBoundary {
+    AfterDecode,
+    BeforeReviewRead,
+}
+
+pub fn inspect_observed(
+    source: &Path,
+    observe: impl FnMut(InspectionBoundary) -> Result<()>,
+) -> Result<Inspection> {
+    inspect_with_review(source, observe, |_, _| Ok(()))
+}
+
+pub(crate) fn inspect_with_review(
+    source: &Path,
+    mut observe: impl FnMut(InspectionBoundary) -> Result<()>,
+    consumed: impl FnOnce(&Path, &identity::Fingerprint) -> Result<()>,
+) -> Result<Inspection> {
     let raster = load(source, true)?;
+    observe(InspectionBoundary::AfterDecode)?;
     let (mean, black_fraction) = stats(&raster);
     let dark = mean < 120. && black_fraction >= 0.5;
-    let reviewed = dark && reviewed_dark_original(source)?;
+    let reviewed = if dark
+        && let Some((path, fingerprint)) = review_observed(source, Some(&raster.source), || {
+            observe(InspectionBoundary::BeforeReviewRead)
+        })? {
+        consumed(&path, &fingerprint)?;
+        true
+    } else {
+        false
+    };
+    if !reviewed {
+        plain_path(source)?;
+        ensure!(
+            identity::file_identity(source, Some(MAX_IMAGE_BYTES))? == raster.source,
+            "image changed after decoding"
+        );
+    }
     Ok(Inspection {
         width: raster.pixels.width(),
         height: raster.pixels.height(),
@@ -579,7 +708,7 @@ fn write_png(raster: &Raster, destination: &Path, invert: bool) -> Result<identi
 
 #[path = "images_prepare.rs"]
 mod preparation;
-pub use preparation::{Boundary, iter_images, prepare, prepare_observed};
+pub use preparation::{Boundary, iter_images, prepare, prepare_batch_observed, prepare_observed};
 
 #[derive(Parser)]
 #[command(name = "prepare-figures")]
@@ -595,10 +724,9 @@ pub fn cli(args: &[String]) -> Result<i32> {
     let a = Args::try_parse_from(
         std::iter::once("prepare-figures".to_owned()).chain(args.iter().cloned()),
     )?;
-    let files = iter_images(&a.paths)?;
     if a.check {
         let mut findings = 0;
-        for source in &files {
+        for source in &iter_images(&a.paths)? {
             let r = inspect(source)?;
             findings += usize::from(r.requires_review);
             println!(
@@ -612,11 +740,8 @@ pub fn cli(args: &[String]) -> Result<i32> {
         }
         Ok(i32::from(findings > 0))
     } else {
-        let n = prepare(&a.paths, a.invert_dark)?;
-        println!(
-            "prepare-figures: prepared={n} unchanged={}",
-            files.len() - n
-        );
+        let (n, unchanged) = prepare_batch_observed(&a.paths, a.invert_dark, |_| Ok(()))?;
+        println!("prepare-figures: prepared={n} unchanged={unchanged}");
         Ok(0)
     }
 }

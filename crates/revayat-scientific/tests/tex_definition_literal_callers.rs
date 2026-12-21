@@ -98,6 +98,55 @@ fn checked(source: &Source, checks: &[&str]) -> Vec<Finding> {
 }
 
 #[test]
+fn definitions_cannot_scope_unrelated_live_content() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("main.tex");
+    let listing = r"\begin{lstlisting}code\end{lstlisting}";
+    let image = r"\includegraphics{figure.png}";
+    for (body, expected) in [
+        (
+            format!(
+                "\\newcommand{{\\opener}}{{\\begin{{latin}}}}\n{listing}\n{image}\n\\newcommand{{\\closer}}{{\\end{{latin}}}}"
+            ),
+            vec![("code-direction", 3), ("figure-direction", 4)],
+        ),
+        (
+            format!(
+                "\\begin{{latin}}\\newcommand{{\\middle}}{{unused}}\n{listing}\n{image}\n\\end{{latin}}"
+            ),
+            vec![],
+        ),
+        (
+            format!("\\newcommand{{\\wrapped}}{{\\begin{{latin}}{listing}{image}\\end{{latin}}}}"),
+            vec![],
+        ),
+        (
+            format!("\\newcommand{{\\wrapped}}{{{listing}{image}}}"),
+            vec![("code-direction", 2), ("figure-direction", 2)],
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!("\\begin{{document}}\n{body}\n\\end{{document}}"),
+        )
+        .unwrap();
+        let source = Source::load(&path).unwrap();
+        assert_eq!(source.image_references().len(), 1);
+        let found = checked(&source, &["code-direction", "figure-direction"]);
+        let actual: Vec<_> = found.iter().map(|f| (f.check.as_str(), f.line)).collect();
+        assert_eq!(actual, expected, "{body}");
+    }
+    for placement in PLACEMENTS {
+        let fixture = document(
+            r"\newcommand{\sample}{\LR{\includegraphics{figure.png}}}\sample",
+            true,
+            placement,
+        );
+        assert!(checked(&fixture.source, &["figure-direction", "missing-image"]).is_empty());
+    }
+}
+
+#[test]
 fn owned_inline_literal_image_is_inert_for_inventory_and_lint() {
     for placement in PLACEMENTS {
         let fixture = document(

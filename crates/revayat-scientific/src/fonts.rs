@@ -21,6 +21,9 @@ pub const PROVENANCE: &str = "font-provenance.json";
 fn digest(raw: &[u8]) -> String {
     format!("{:x}", Sha256::digest(raw))
 }
+fn release_url(version: &str) -> String {
+    format!("https://github.com/rastikerdar/vazirmatn/releases/tag/v{version}")
+}
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>> {
     plain_path(path)?;
     let before = identity::file_identity(path, Some(max))?;
@@ -131,6 +134,13 @@ pub fn validate_bundle(
     }
     let raw = read_bounded(&directory.join(LICENSE), 100_000)?;
     let text = std::str::from_utf8(&raw)?;
+    if version == "33.003" {
+        let original = std::str::from_utf8(crate::pdf_font::LICENSE)?;
+        ensure!(
+            text.replace("\r\n", "\n") == original.replace("\r\n", "\n"),
+            "corresponding complete Vazirmatn OFL.txt is required"
+        );
+    }
     ensure!(
         [
             "Vazirmatn",
@@ -152,6 +162,13 @@ pub fn validate_bundle(
             metadata.is_object()
                 && metadata.get("schema") == Some(&json!(1))
                 && metadata.get("version") == Some(&json!(version))
+                && metadata.get("release") == Some(&json!(release_url(version)))
+                && matches!(
+                    metadata.get("source").and_then(Value::as_str),
+                    Some(
+                        "existing" | "cache" | "legacy-cache" | "bundled" | "installed" | "release"
+                    )
+                )
                 && metadata.get("files") == Some(&serde_json::to_value(&records)?),
             "font provenance does not match the delivered files"
         );
@@ -159,7 +176,10 @@ pub fn validate_bundle(
     Ok(records)
 }
 pub fn cache_directory(version: &str) -> Result<PathBuf> {
-    let base = std::env::var_os(if cfg!(windows) {
+    configured_cache_directory(version).context("no native cache directory configured")
+}
+fn configured_cache_directory(version: &str) -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) {
         "LOCALAPPDATA"
     } else {
         "XDG_CACHE_HOME"
@@ -169,8 +189,7 @@ pub fn cache_directory(version: &str) -> Result<PathBuf> {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
             .map(|p| PathBuf::from(p).join(".cache"))
     })
-    .context("no native cache directory configured")?;
-    Ok(base.join("fa-fonts").join(version))
+    .map(|base| base.join("fa-fonts").join(version))
 }
 pub fn extract_bundle(archive: &Path, stage: &Path) -> Result<()> {
     let file = fs::File::open(archive)?;
@@ -289,12 +308,24 @@ pub fn fetch_with_cache_observed(
     version: &str,
     offline: bool,
     cache: &Path,
+    observe: impl FnMut(Boundary, &Path) -> Result<()>,
+) -> Result<()> {
+    fetch_observed(destination, version, offline, Some(cache), observe)
+}
+fn fetch_observed(
+    destination: &Path,
+    version: &str,
+    offline: bool,
+    cache: Option<&Path>,
     mut observe: impl FnMut(Boundary, &Path) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         regex::Regex::new(r"^[0-9]+(?:\.[0-9]+){1,2}$")?.is_match(version),
         "font version must be a numeric stable release"
     );
+    if let Some(cache) = cache {
+        plain_path(cache)?;
+    }
     for name in FILES
         .iter()
         .map(|(name, _)| *name)
@@ -310,14 +341,15 @@ pub fn fetch_with_cache_observed(
         .prefix(".revayat-fonts-")
         .tempdir_in(destination)?;
     let mut kind = None;
-    for (candidate, label) in [
-        (destination, "existing"),
-        (cache, "cache"),
-        (
+    let mut candidates = vec![(destination, "existing")];
+    if let Some(cache) = cache {
+        candidates.push((cache, "cache"));
+        candidates.push((
             cache.parent().context("cache parent missing")?,
             "legacy-cache",
-        ),
-    ] {
+        ));
+    }
+    for (candidate, label) in candidates {
         if validate_bundle(candidate, version, false).is_ok() {
             copy_bundle(candidate, stage.path())?;
             kind = Some(label);
@@ -372,7 +404,7 @@ pub fn fetch_with_cache_observed(
     fs::write(
         stage.path().join(PROVENANCE),
         serde_json::to_vec_pretty(
-            &json!({"schema":1,"version":version,"source":kind.unwrap(),"release":format!("https://github.com/rastikerdar/vazirmatn/releases/tag/v{version}"),"files":records}),
+            &json!({"schema":1,"version":version,"source":kind.unwrap(),"release":release_url(version),"files":records}),
         )?,
     )?;
     validate_bundle(stage.path(), version, true)?;
@@ -387,7 +419,7 @@ pub fn fetch_with_cache_observed(
     })?;
     // Cache population is a separate complete validated batch. Existing good
     // cache bytes survive any failure preparing a new delivery.
-    if destination != cache {
+    if let Some(cache) = cache.filter(|cache| *cache != destination) {
         let cache_result: Result<()> = (|| {
             plain_path(cache)?;
             fs::create_dir_all(cache)?;
@@ -417,7 +449,13 @@ pub fn fetch_with_cache_observed(
     Ok(())
 }
 pub fn fetch(destination: &Path, version: &str, offline: bool) -> Result<()> {
-    fetch_with_cache(destination, version, offline, &cache_directory(version)?)
+    fetch_observed(
+        destination,
+        version,
+        offline,
+        configured_cache_directory(version).as_deref(),
+        |_, _| Ok(()),
+    )
 }
 #[derive(Parser)]
 #[command(name = "font-fetch")]

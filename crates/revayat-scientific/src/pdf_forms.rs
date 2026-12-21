@@ -11,18 +11,15 @@ pub fn text(object: &Object) -> Result<String> {
         Object::String(v, _) => {
             if v.starts_with(&[0xfe, 0xff]) {
                 ensure!(v.len() % 2 == 0, "invalid UTF-16 PDF string");
-                Ok(String::from_utf16(
-                    &v[2..]
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|p| u16::from_be_bytes([p[0], p[1]]))
-                        .collect::<Vec<_>>(),
-                )?)
-            } else {
-                Ok(String::from_utf8(v.clone())
-                    .unwrap_or_else(|_| v.iter().map(|b| char::from(*b)).collect()))
             }
+            let decoded = lopdf::decode_text_string(object)?;
+            if !v.starts_with(&[0xfe, 0xff]) && !v.starts_with(&[0xef, 0xbb, 0xbf]) {
+                ensure!(
+                    decoded.chars().count() == v.len(),
+                    "undefined PDFDocEncoding byte"
+                );
+            }
+            Ok(decoded)
         }
         _ => bail!("expected PDF string or name"),
     }
@@ -195,13 +192,52 @@ pub fn inventory(doc: &Document) -> Result<Vec<Value>> {
     widgets(doc)?.into_iter().map(|w|{
         let button=w.kind==b"Btn" && w.flags&(1<<16)==0;
         let states=if button{button_states(doc,w.id,b"N")?}else{None};
-        let value=inherited(doc,w.id,b"V")?.map(text).transpose()?;
+        let stored=inherited(doc,w.id,b"V")?;
+        let signed=w.kind==b"Sig" && stored.is_some();
+        let value=match (w.kind.as_slice(),stored) {
+            (b"Sig",Some(sig))=>{sig.as_dict()?;Value::Null}
+            (b"Ch",Some(Object::Array(items))) if w.flags & (1<<21)!=0=>{
+                ensure!(items.len()<=10000,"too many selected choices");
+                Value::Array(items.iter().map(|item|Ok(Value::String(text(resolved(doc,item)?)?))).collect::<Result<_>>()?)
+            }
+            (_,Some(item))=>Value::String(text(item)?),
+            (_,None)=>Value::Null,
+        };
         let choices=inherited(doc,w.id,b"Opt")?.map(|o|crate::pdf_navigation::object_json(doc,o,0)).transpose()?;
-        Ok(json!({"page":w.page+1,"xref":w.id.0,"name":w.name,"type":String::from_utf8(w.kind)?,"value":value,"flags":w.flags,"rect":w.rect,"choices":choices,"on_state":states.as_ref().and_then(|s|on_state(s).ok()),"button_states":{"normal":states,"down":if button{button_states(doc,w.id,b"D")?}else{None}},"signed":false}))
+        Ok(json!({"page":w.page+1,"xref":w.id.0,"name":w.name,"type":String::from_utf8(w.kind)?,"value":value,"flags":w.flags,"rect":w.rect,"choices":choices,"on_state":states.as_ref().and_then(|s|on_state(s).ok()),"button_states":{"normal":states,"down":if button{button_states(doc,w.id,b"D")?}else{None}},"signed":signed}))
     }).collect()
+}
+fn field_owner(doc: &Document, id: ObjectId) -> Result<ObjectId> {
+    let widget = doc.get_dictionary(id)?;
+    if widget.has(b"T") || !widget.has(b"Parent") {
+        return Ok(id);
+    }
+    let owner = widget.get(b"Parent")?.as_reference()?;
+    let field = doc.get_dictionary(owner)?;
+    ensure!(
+        field.has(b"T") || field.has(b"FT"),
+        "ambiguous terminal field"
+    );
+    let mut seen = HashSet::new();
+    for child in resolved(doc, field.get(b"Kids")?)?.as_array()? {
+        let child = child.as_reference()?;
+        let d = doc.get_dictionary(child)?;
+        ensure!(
+            seen.insert(child)
+                && d.get(b"Parent")?.as_reference()? == owner
+                && d.get(b"Subtype")?.as_name()? == b"Widget"
+                && !d.has(b"T"),
+            "inconsistent terminal field children"
+        );
+    }
+    ensure!(seen.contains(&id), "widget missing from field children");
+    Ok(owner)
 }
 #[derive(Clone)]
 pub struct Planned {
+    pub owner: ObjectId,
+    display: Option<String>,
+    choice_index: Option<i64>,
     pub widget: Widget,
     pub value: String,
     pub button: bool,
@@ -218,6 +254,7 @@ pub fn plan_fill(doc: &Document, values: &serde_json::Map<String, Value>) -> Res
         groups.entry(w.name.clone()).or_default().push(w);
     }
     let mut result = Vec::new();
+    let mut owners = BTreeMap::new();
     for (name, value) in values {
         let fields = groups
             .get(name)
@@ -255,6 +292,8 @@ pub fn plan_fill(doc: &Document, values: &serde_json::Map<String, Value>) -> Res
                 "scripted field requires reviewed interactive workflow"
             );
             let mut button = false;
+            let mut display = None;
+            let mut choice_index = None;
             let normalized = match w.kind.as_slice() {
                 b"Tx" => {
                     let s = if let Some(s) = value.as_str() {
@@ -314,28 +353,45 @@ pub fn plan_fill(doc: &Document, values: &serde_json::Map<String, Value>) -> Res
                     let choices = inherited(doc, w.id, b"Opt")?
                         .map(Object::as_array)
                         .transpose()?
-                        .cloned()
+                        .map(Vec::as_slice)
                         .unwrap_or_default();
-                    let allowed = choices
-                        .iter()
-                        .map(|o| {
-                            text(if let Object::Array(a) = o {
-                                a.first().unwrap_or(&Object::Null)
-                            } else {
-                                o
-                            })
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    ensure!(choices.len() <= 10000, "too many field choices");
+                    for (i, raw) in choices.iter().enumerate() {
+                        let choice = resolved(doc, raw)?;
+                        let (export, label) = if let Object::Array(a) = choice {
+                            ensure!(a.len() == 2, "invalid field choice pair");
+                            (text(resolved(doc, &a[0])?)?, text(resolved(doc, &a[1])?)?)
+                        } else {
+                            let entry = text(choice)?;
+                            (entry.clone(), entry)
+                        };
+                        if export == s {
+                            ensure!(display.is_none(), "ambiguous choice export");
+                            choice_index = Some(i as i64);
+                            display = Some(label);
+                        }
+                    }
                     ensure!(
-                        allowed.iter().any(|v| v == s)
-                            || (w.flags & (1 << 17) != 0 && w.flags & (1 << 18) != 0),
+                        display.is_some() || (w.flags & (1 << 17) != 0 && w.flags & (1 << 18) != 0),
                         "value is not allowed field choice"
                     );
                     s.to_owned()
                 }
                 _ => bail!("unsupported field type; signatures cannot be filled"),
             };
+            let owner = field_owner(doc, w.id)?;
+            let logical = if radio {
+                value.as_str().unwrap()
+            } else {
+                &normalized
+            };
+            if let Some(old) = owners.insert(owner, logical.to_owned()) {
+                ensure!(old == logical, "inconsistent values for field owner");
+            }
             result.push(Planned {
+                display,
+                choice_index,
+                owner,
                 widget: w.clone(),
                 value: normalized,
                 button,
@@ -351,17 +407,29 @@ pub fn plan_fill(doc: &Document, values: &serde_json::Map<String, Value>) -> Res
     result.sort_by_key(|p| p.value != "Off");
     Ok(result)
 }
-fn text_appearance(doc: &mut Document, w: &Widget, value: &str) -> Result<ObjectId> {
+fn text_appearance(
+    doc: &mut Document,
+    w: &Widget,
+    value: &str,
+    program: &mut Option<ObjectId>,
+) -> Result<ObjectId> {
     let width = (w.rect[2] - w.rect[0]) as f32;
     let height = (w.rect[3] - w.rect[1]) as f32;
-    let (font, shaped) =
-        crate::pdf_font::appearance(doc, value, f64::from(width), f64::from(height))?;
+    let (font, shaped) = crate::pdf_font::shared_appearance(
+        doc,
+        value,
+        f64::from(width),
+        f64::from(height),
+        program,
+    )?;
     let mut resources = dictionary! {"Font"=>dictionary!{"RvForm"=>font}};
     let mut operations = Vec::new();
     if let Ok(ap) = doc.get_dictionary(w.id)?.get(b"AP")
         && let Ok(n) = resolved(doc, ap)?.as_dict()?.get(b"N")
-        && let Ok(stream) = resolved(doc, n)?.as_stream()
     {
+        let stream = resolved(doc, n)?
+            .as_stream()
+            .context("unsupported state dictionary in a text field appearance")?;
         if let Ok(old) = stream.dict.get(b"Resources") {
             resources = resolved(doc, old)?.as_dict()?.clone();
             let mut fonts = resources
@@ -373,65 +441,69 @@ fn text_appearance(doc: &mut Document, w: &Widget, value: &str) -> Result<Object
             fonts.set("RvForm", font);
             resources.set("Font", fonts);
         }
-        let data = stream
-            .decompressed_content()
-            .unwrap_or_else(|_| stream.content.clone());
-        let old = Content::decode(&data)?;
-        let mut in_text = false;
-        for op in old.operations {
-            match op.operator.as_str() {
-                "BT" => in_text = true,
-                "ET" => in_text = false,
-                _ => {
-                    if !in_text {
-                        operations.push(op);
-                    }
-                }
-            }
-        }
+        operations = appearance_ops::retained(stream)?;
     }
     operations.extend(shaped);
     Ok(doc.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),width.into(),height.into()],"Resources"=>resources},Content{operations}.encode()?)))
 }
+#[path = "pdf_form_appearance.rs"]
+mod appearance_ops;
 pub fn apply_fill(doc: &mut Document, plan: &[Planned]) -> Result<()> {
+    let mut program = None;
+    let mut written = HashSet::new();
     for p in plan {
         let appearance = if p.button {
             None
         } else {
-            Some(text_appearance(doc, &p.widget, &p.value)?)
+            let mut ap = doc
+                .get_dictionary(p.widget.id)?
+                .get(b"AP")
+                .ok()
+                .map(|o| Ok::<_, anyhow::Error>(resolved(doc, o)?.as_dict()?.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            ap.set(
+                "N",
+                text_appearance(
+                    doc,
+                    &p.widget,
+                    p.display.as_deref().unwrap_or(&p.value),
+                    &mut program,
+                )?,
+            );
+            Some(ap)
         };
         let d = doc.get_object_mut(p.widget.id)?.as_dict_mut()?;
-        if p.button {
-            d.set("AS", Object::Name(p.value.as_bytes().to_vec()));
-            d.set(
-                "V",
-                Object::Name(
-                    if p.radio {
-                        p.group_value.as_bytes()
-                    } else {
-                        p.value.as_bytes()
-                    }
-                    .to_vec(),
-                ),
-            );
-        } else {
-            let mut raw = vec![0xfe, 0xff];
-            for n in p.value.encode_utf16() {
-                raw.extend(n.to_be_bytes());
-            }
-            d.set("V", Object::String(raw, lopdf::StringFormat::Hexadecimal));
-            d.set("AP", dictionary! {"N"=>appearance.unwrap()});
+        if p.owner != p.widget.id {
+            d.remove(b"V");
         }
-        if p.radio {
-            let parent = d
-                .get(b"Parent")
-                .ok()
-                .map(Object::as_reference)
-                .transpose()?;
-            if let Some(id) = parent {
-                doc.get_object_mut(id)?
-                    .as_dict_mut()?
-                    .set("V", Object::Name(p.group_value.as_bytes().to_vec()));
+        if p.widget.kind == b"Ch" {
+            d.remove(b"I");
+        }
+        if let Some(ap) = appearance {
+            d.set("AP", ap);
+        } else {
+            d.set("AS", Object::Name(p.value.as_bytes().to_vec()));
+        }
+        if written.insert(p.owner) {
+            let value = if p.button {
+                Object::Name(
+                    if p.radio { &p.group_value } else { &p.value }
+                        .as_bytes()
+                        .to_vec(),
+                )
+            } else {
+                let mut raw = vec![0xfe, 0xff];
+                raw.extend(p.value.encode_utf16().flat_map(u16::to_be_bytes));
+                Object::String(raw, lopdf::StringFormat::Hexadecimal)
+            };
+            let owner = doc.get_object_mut(p.owner)?.as_dict_mut()?;
+            owner.set("V", value);
+            if p.widget.kind == b"Ch" {
+                owner.remove(b"I");
+                if let Some(i) = p.choice_index {
+                    owner.set("I", vec![Object::Integer(i)]);
+                }
             }
         }
     }
@@ -440,6 +512,15 @@ pub fn apply_fill(doc: &mut Document, plan: &[Planned]) -> Result<()> {
 pub fn verify_fill(doc: &Document, plan: &[Planned]) -> Result<()> {
     for p in plan {
         let d = doc.get_dictionary(p.widget.id)?;
+        ensure!(
+            field_owner(doc, p.widget.id)? == p.owner && (p.owner == p.widget.id || !d.has(b"V")),
+            "saved field owner changed or shadowed"
+        );
+        let expected = if p.radio { &p.group_value } else { &p.value };
+        ensure!(
+            &text(resolved(doc, doc.get_dictionary(p.owner)?.get(b"V")?)?)? == expected,
+            "saved field owner has a different value"
+        );
         if p.button {
             ensure!(
                 d.get(b"AS")?.as_name()? == p.value.as_bytes(),
@@ -475,6 +556,20 @@ pub fn verify_fill(doc: &Document, plan: &[Planned]) -> Result<()> {
                 stored_value(doc, p.widget.id)?.as_deref() == Some(p.value.as_str()),
                 "saved form value failed verification"
             );
+            appearance_ops::verify(doc, d, p.display.as_deref().unwrap_or(&p.value))?;
+            if p.widget.kind == b"Ch" {
+                let actual = doc
+                    .get_dictionary(p.owner)?
+                    .get(b"I")
+                    .ok()
+                    .map(|o| -> Result<i64> {
+                        let list = resolved(doc, o)?.as_array()?;
+                        ensure!(list.len() == 1, "incorrect choice selection count");
+                        Ok(list[0].as_i64()?)
+                    })
+                    .transpose()?;
+                ensure!(actual == p.choice_index, "saved choice index changed");
+            }
         }
     }
     Ok(())

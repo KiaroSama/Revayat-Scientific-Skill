@@ -246,3 +246,67 @@ fn test_create_sections_rtl_tables_images_and_edit() {
         }
     }
 }
+
+#[test]
+fn custom_xml_does_not_inflate_inventory() {
+    let f = Fixture::new();
+    let mut members = f.story("header", "word/header1.xml", false, false, None, "");
+    let math = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    members.insert("word/document.xml".into(), document(&format!(
+        "<w:tbl/><w:fldSimple/><x:tbl xmlns:x=\"urn:foreign\"/><x:fldChar xmlns:x=\"urn:foreign\"/><x:oMath xmlns:x=\"urn:foreign\"/><m:oMath xmlns:m=\"{math}\"/><w:sectPr/>"
+    )));
+    append(
+        &mut members,
+        "word/header1.xml",
+        "</w:hdr>",
+        &format!(
+            "<w:tbl/><w:fldChar/><m:oMath xmlns:m=\"{math}\"/><x:drawing xmlns:x=\"urn:foreign\"/>"
+        ),
+    );
+    members.insert("customXml/item1.xml".into(), format!(
+        "<root xmlns:w=\"{}\" xmlns:m=\"{math}\"><w:tbl/><w:sectPr/><w:fldSimple/><m:oMath/></root>",d::W
+    ).into_bytes());
+    f.write(&members);
+    let report = d::inspect_package(&f.source).unwrap();
+    assert_eq!(report["sections"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        report["structures"],
+        json!({"tbl":2,"fldSimple":1,"fldChar":1,"oMath":2})
+    );
+}
+
+#[test]
+fn docx_media_includes_relocated_image_once() {
+    let f = Fixture::new();
+    let mut members = f.story("header", "word/header1.xml", false, false, None, "");
+    members.insert(
+        "word/assets/relocated.bin".into(),
+        b"relocated image".to_vec(),
+    );
+    members.insert("word/media/normal.bin".into(), b"normal image".to_vec());
+    members.insert("word/media/folder/".into(), Vec::new());
+    append(
+        &mut members,
+        "word/_rels/document.xml.rels",
+        "</Relationships>",
+        "<Relationship Id=\"image1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"assets/relocated.bin\"/><Relationship Id=\"remote\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"https://example.invalid/image.png\" TargetMode=\"External\"/>",
+    );
+    members.insert("word/_rels/header1.xml.rels".into(), format!(
+        "<Relationships xmlns=\"{}\"><Relationship Id=\"image2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"assets/relocated.bin\"/></Relationships>",d::R
+    ).into_bytes());
+    f.write(&members);
+    let snapshot = fs::read(&f.source).unwrap();
+    let report = d::inspect_package(&f.source).unwrap();
+    let media = report["media"].as_array().unwrap();
+    assert_eq!(media.len(), 2);
+    for item in media {
+        use sha2::{Digest, Sha256};
+        let bytes = &members[item["part"].as_str().unwrap()];
+        assert_eq!(item["sha256"], format!("{:x}", Sha256::digest(bytes)));
+        assert_eq!(item["bytes"], bytes.len());
+    }
+    assert_eq!(fs::read(&f.source).unwrap(), snapshot);
+    members.remove("word/assets/relocated.bin");
+    f.write(&members);
+    assert!(d::inspect_package(&f.source).is_err());
+}

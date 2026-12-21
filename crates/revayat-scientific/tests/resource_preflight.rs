@@ -728,3 +728,8 @@ fn revision_during_actual_resource_read_cannot_be_returned_as_a_checked_asset() 
     }
     Ok(())
 }
+
+#[path = "support/data_figure_policy.rs"]
+mod data_figure_policy;
+#[path = "support/responsive_images.rs"]
+mod responsive_images;

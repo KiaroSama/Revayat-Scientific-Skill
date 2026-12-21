@@ -476,6 +476,30 @@ pub(super) fn unused() -> bool {
     BACKEND.with(|cache| matches!(*cache.borrow(), Backend::Untried))
 }
 
+#[cfg(test)]
+thread_local! {
+    static UNAVAILABLE_PROBES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn simulate_unavailable() {
+    UNAVAILABLE_PROBES.set(Some(0));
+}
+
+#[cfg(test)]
+pub(super) fn simulated_probes() -> usize {
+    UNAVAILABLE_PROBES.get().expect("GPU simulation enabled")
+}
+
+fn discover_device() -> Result<Device> {
+    #[cfg(test)]
+    if let Some(probes) = UNAVAILABLE_PROBES.get() {
+        UNAVAILABLE_PROBES.set(Some(probes + 1));
+        anyhow::bail!("fixture device unavailable");
+    }
+    Device::discover()
+}
+
 pub(super) fn process(
     width: u32,
     height: u32,
@@ -488,7 +512,7 @@ pub(super) fn process(
         let first_use = matches!(*backend, Backend::Untried);
         let result = (|| {
             if first_use {
-                *backend = Backend::Device(Box::new(Device::discover()?));
+                *backend = Backend::Device(Box::new(discover_device()?));
             }
             let Backend::Device(device) = &*backend else {
                 return Ok(None);

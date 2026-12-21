@@ -7,7 +7,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
     io::Write,
@@ -34,7 +34,13 @@ fn command(
     Ok(output.stdout)
 }
 
-fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
+struct FunctionCoverage<'a> {
+    files: BTreeMap<&'a Path, (u64, u64)>,
+    covered: u64,
+    count: u64,
+}
+
+fn production_functions<'a>(value: &'a Value, root: &Path) -> Result<FunctionCoverage<'a>> {
     ensure!(
         value["type"] == "llvm.coverage.json.export",
         "unexpected LLVM coverage format"
@@ -42,7 +48,7 @@ fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
     let files = value["data"][0]["files"]
         .as_array()
         .context("LLVM coverage file summaries missing")?;
-    let mut names = BTreeSet::new();
+    let mut detail = BTreeMap::new();
     let (mut covered, mut count) = (0u64, 0u64);
     for file in files {
         let name = Path::new(
@@ -63,10 +69,6 @@ fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
         {
             continue;
         }
-        ensure!(
-            names.insert(local),
-            "duplicate production coverage filename"
-        );
         let functions = &file["summary"]["functions"];
         let hit = functions["covered"]
             .as_u64()
@@ -78,6 +80,10 @@ fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
             hit <= total && total <= 1_000_000,
             "invalid function counts"
         );
+        ensure!(
+            detail.insert(local, (hit, total)).is_none(),
+            "duplicate production coverage filename"
+        );
         covered = covered
             .checked_add(hit)
             .context("coverage count overflow")?;
@@ -86,7 +92,36 @@ fn production_functions(value: &Value, root: &Path) -> Result<(u64, u64)> {
             .context("coverage count overflow")?;
     }
     ensure!(count > 0, "no instrumented production functions found");
-    Ok((covered, count))
+    Ok(FunctionCoverage {
+        files: detail,
+        covered,
+        count,
+    })
+}
+
+fn coverage_components(coverage: &FunctionCoverage<'_>) -> BTreeMap<&'static str, (u64, u64)> {
+    let mut components = BTreeMap::from([
+        ("application", (0, 0)),
+        ("tools", (0, 0)),
+        ("registry-authority", (0, 0)),
+    ]);
+    for (path, (covered, count)) in &coverage.files {
+        let section = if path.starts_with("crates/revayat-scientific/src/bin") {
+            "tools"
+        } else if path.starts_with("tests/security/windows/registry-authority/src") {
+            "registry-authority"
+        } else {
+            "application"
+        };
+        let totals = components.get_mut(section).unwrap();
+        totals.0 += covered;
+        totals.1 += count;
+    }
+    components
+}
+
+fn passes_threshold(covered: u64, count: u64) -> bool {
+    u128::from(covered) * 100 > u128::from(count) * 85
 }
 
 fn tools(root: &Path) -> Result<PathBuf> {
@@ -227,30 +262,30 @@ pub(super) fn run() -> Result<i32> {
     }
     let output = command(&root, llvm.join("llvm-cov"), args)?;
     let export: Value = serde_json::from_slice(&output)?;
-    let (covered, count) = production_functions(&export, &root)?;
+    let coverage = production_functions(&export, &root)?;
+    let (covered, count) = (coverage.covered, coverage.count);
     let percent = format!("{:.2}%", 100.0 * covered as f64 / count as f64);
-    let passed = u128::from(covered) * 100 > u128::from(count) * 85;
+    let passed = passes_threshold(covered, count);
     let summary = format!("Linux function coverage: {covered}/{count} ({percent}), required >85%");
     println!("{summary}");
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         writeln!(fs::OpenOptions::new().append(true).open(path)?, "{summary}")?;
     }
+    let components = coverage_components(&coverage)
+        .into_iter()
+        .map(|(component, (covered, count))| {
+            (component, json!({"covered": covered, "count": count}))
+        })
+        .collect::<BTreeMap<_, _>>();
     let evidence = json!({
         "commit": identity, "run_id": run, "run_attempt": attempt,
-        "scope": "Linux production functions across portable, scientific, native, quality and reconciliation runs",
-        "covered": covered, "count": count, "percent": percent, "passed": passed
+        "scope": "Linux functions under application and registry-authority source roots, including project tools",
+        "covered": covered, "count": count, "percent": percent, "passed": passed,
+        "components": components,
     });
-    if let Some(files) = export["data"][0]["files"].as_array() {
-        for file in files {
-            if let Some(path) = file["filename"]
-                .as_str()
-                .filter(|name| name.contains("/revayat-scientific/src/"))
-            {
-                let f = &file["summary"]["functions"];
-                if f["covered"] != f["count"] {
-                    println!("{}: {}/{}", path, f["covered"], f["count"]);
-                }
-            }
+    for (path, (covered, count)) in coverage.files {
+        if covered != count {
+            println!("{}: {covered}/{count}", path.display());
         }
     }
     fs::write(
@@ -264,7 +299,7 @@ pub(super) fn run() -> Result<i32> {
                 "context": "coverage",
                 "description": percent,
                 "state": if passed { "success" } else { "failure" },
-                "target_url": format!("https://github.com/{repository}/actions/runs/{run}")
+                "target_url": format!("https://github.com/{repository}/actions/runs/{run}/attempts/{attempt}")
             }),
         )?;
     }
@@ -285,8 +320,61 @@ mod tests {
                 {"filename": "crates/revayat-scientific/tests/example.rs", "summary": {"functions": {"covered": 100, "count": 100}}}
             ]}]
         });
-        assert_eq!(production_functions(&fixture, Path::new("."))?, (16, 21));
+        let counts = production_functions(&fixture, Path::new("."))?;
+        assert_eq!((counts.covered, counts.count), (16, 21));
         assert!(production_functions(&json!({"data": []}), Path::new(".")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_scope_and_detail_reconcile() -> Result<()> {
+        let root = std::env::current_dir()?;
+        let authority = root.join("tests/security/windows/registry-authority/src/lib.rs");
+        let fixture = |filename: &Path, covered: u64, count: u64| json!({"filename":filename,"summary":{"functions":{"covered":covered,"count":count}}});
+        let data = vec![
+            fixture(Path::new("crates/revayat-scientific/src/lib.rs"), 84, 90),
+            fixture(Path::new("crates/revayat-scientific/src/bin/tool.rs"), 1, 2),
+            fixture(&authority, 0, 8),
+            fixture(
+                Path::new("crates/revayat-scientific/tests/integration.rs"),
+                200,
+                200,
+            ),
+            fixture(Path::new(".cargo/registry/dependency/src/lib.rs"), 300, 300),
+        ];
+        let value = json!({"type":"llvm.coverage.json.export","data":[{"files":data}]});
+        let coverage = production_functions(&value, &root)?;
+        assert_eq!((coverage.covered, coverage.count), (85, 100));
+        assert_eq!(coverage.files.len(), 3);
+        assert_eq!(
+            coverage
+                .files
+                .values()
+                .copied()
+                .reduce(|a, b| (a.0 + b.0, a.1 + b.1)),
+            Some((85, 100))
+        );
+        assert_eq!(
+            coverage_components(&coverage),
+            BTreeMap::from([
+                ("application", (84, 90)),
+                ("tools", (1, 2)),
+                ("registry-authority", (0, 8)),
+            ])
+        );
+        assert!(!passes_threshold(coverage.covered, coverage.count));
+        assert!(passes_threshold(85_001, 100_000));
+        assert_eq!(format!("{:.2}%", 100.0 * 85_001.0 / 100_000.0), "85.00%");
+        let mut duplicate = value;
+        duplicate["data"][0]["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(fixture(
+                Path::new("tests/security/windows/registry-authority/src/lib.rs"),
+                0,
+                8,
+            ));
+        assert!(production_functions(&duplicate, &root).is_err());
         Ok(())
     }
 }

@@ -53,6 +53,176 @@ fn test_new_install_and_force_replacement_preserve_exact_backup() -> Result<()> 
     assert_eq!(d::snapshot(&f.source)?, source);
     Ok(())
 }
+
+#[test]
+fn unexpected_stage_member_blocks_activation() -> Result<()> {
+    for change in ["extra", "empty-directory", "modified"] {
+        let f = Fixture::new();
+        let previous = f.old(&f.first, "owner");
+        let mut changed = None;
+        let mut entered_activation = false;
+        let result = f.observed(std::slice::from_ref(&f.first), true, |at, path| {
+            if at == B::BeforeCopy(1) {
+                let member = match change {
+                    "extra" => path.join("unrelated"),
+                    "empty-directory" => path.join("empty"),
+                    _ => path.join("LICENSE"),
+                };
+                if change == "empty-directory" {
+                    fs::create_dir(&member)?;
+                } else {
+                    fs::write(&member, "retained fixture")?;
+                }
+                changed = Some(member);
+            }
+            if at == B::BeforeActivate(0) {
+                entered_activation = true;
+            }
+            Ok(())
+        });
+        assert!(result.is_err(), "{change} must fail preparation");
+        assert!(!entered_activation);
+        assert!(
+            changed.unwrap().exists(),
+            "{change} needs recovery evidence"
+        );
+        assert_eq!(f.journals().len(), 1);
+        f.assert_old(&f.first, &previous);
+        let backups = f.install(std::slice::from_ref(&f.first), true);
+        assert!(backups.is_err(), "installation needs the retained lock");
+    }
+    let f = Fixture::new();
+    let previous = f.old(&f.first, "owner");
+    let backups = f.install(std::slice::from_ref(&f.first), true)?;
+    f.assert_old(&backups[0], &previous);
+    assert_payload(&f, &f.first);
+    Ok(())
+}
+
+#[test]
+fn install_growth_stops_at_admitted_size() -> Result<()> {
+    for replacement in [Some(vec![b'+'; 4096]), Some(Vec::new()), None] {
+        let f = Fixture::new();
+        let previous = f.old(&f.first, "installed");
+        let payload = f.payload();
+        let first = &payload.files[0];
+        let mut checked_cleanup = false;
+        let result = d::install_observed(
+            std::slice::from_ref(&f.first),
+            true,
+            &f.source,
+            &f.repo,
+            &payload,
+            |at, path| {
+                if at == B::BeforeCopy(0) {
+                    if let Some(bytes) = &replacement {
+                        fs::write(&first.source, bytes)?;
+                    } else {
+                        fs::write(path.join(&first.relative), "unrelated stage entry")?;
+                    }
+                }
+                if at == B::BeforeStageCleanup(0) {
+                    checked_cleanup = true;
+                    let staged = path.join(&first.relative);
+                    if replacement.is_none() {
+                        assert_eq!(fs::read(staged)?, b"unrelated stage entry");
+                    } else if staged.exists() {
+                        assert!(fs::metadata(staged)?.len() <= first.fingerprint.size);
+                    }
+                }
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert!(checked_cleanup);
+        f.assert_old(&f.first, &previous);
+    }
+
+    let f = Fixture::new();
+    let binary = f.root.join("program");
+    fs::write(&binary, "test program")?;
+    let payload = Payload::collect(&f.source, Some(&binary))?;
+    d::install_targets(
+        std::slice::from_ref(&f.first),
+        false,
+        &f.source,
+        &f.repo,
+        &payload,
+    )?;
+    assert_collected_payload(&payload, &f.first);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(f.first.join("bin").join(NAME))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn distribution_keys_match_unicode_policy() -> Result<()> {
+    use revayat_scientific::distribution_paths::key;
+
+    assert_eq!(
+        key(Path::new(r"\\?\UNC\server\share\Straße")),
+        key(Path::new(r"\\server\share\STRASSE"))
+    );
+    assert_eq!(key(Path::new("σ")), key(Path::new("ς")));
+    assert_ne!(key(Path::new("files")), key(Path::new("file")));
+    for (first, second) in [("ﬁle", "file"), ("ﬓ", "մն")] {
+        let f = Fixture::new();
+        let targets = [
+            f.first.with_file_name(first),
+            f.first.with_file_name(second),
+        ];
+        let mut started = false;
+        let result = f.observed(&targets, false, |_, _| {
+            started = true;
+            Ok(())
+        });
+        assert!(!started, "colliding names must be rejected before copying");
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(first) && error.contains(second), "{error}");
+        assert!(targets.iter().all(|path| !path.exists()));
+        fs::write(f.source.join("references").join(first), "first resource")?;
+        fs::write(f.source.join("references").join(second), "second resource")?;
+        let error = Payload::collect(&f.source, None).unwrap_err().to_string();
+        assert!(error.contains(first) && error.contains(second), "{error}");
+    }
+    let f = Fixture::new();
+    let target = f.first.with_file_name("ﬁle");
+    let parent = target.parent().unwrap();
+    fs::create_dir_all(parent)?;
+    use sha2::{Digest, Sha256};
+    let old_key = target.to_string_lossy().replace('\\', "/").to_lowercase();
+    let hash = format!("{:x}", Sha256::digest(old_key.as_bytes()));
+    let legacy = parent.join(format!(".revayat-install-{}.lock", &hash[..24]));
+    fs::write(&legacy, "previous owner")?;
+    assert!(f.install(std::slice::from_ref(&target), false).is_err());
+    assert_eq!(fs::read(&legacy)?, b"previous owner");
+    fs::remove_file(&legacy)?;
+    // Two installers may race before either spelling appears on disk.
+    let alias = target.with_file_name("file");
+    let mut attempted = false;
+    f.observed(std::slice::from_ref(&target), false, |boundary, _| {
+        if boundary == B::BeforeLockIdentity(0) {
+            attempted = true;
+            assert!(legacy.is_file());
+            assert!(f.install(std::slice::from_ref(&alias), false).is_err());
+            assert!(!alias.exists());
+        }
+        Ok(())
+    })?;
+    assert!(attempted);
+    assert!(!legacy.exists());
+    assert_payload(&f, &target);
+    Ok(())
+}
 #[test]
 fn test_foreign_nonempty_directory_is_not_a_force_installation() {
     let f = Fixture::new();

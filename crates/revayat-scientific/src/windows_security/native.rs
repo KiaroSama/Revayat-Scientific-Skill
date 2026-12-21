@@ -353,15 +353,76 @@ impl Drop for WindowsJob {
     }
 }
 
+fn cleanup_failed_start(
+    mut direct: impl FnMut() -> Result<()>,
+    mut job: impl FnMut() -> Result<()>,
+    mut exited: impl FnMut() -> Result<bool>,
+    deadline: Instant,
+) -> Result<()> {
+    let mut failures = Vec::new();
+    for outcome in [direct(), job()] {
+        if let Err(error) = outcome {
+            failures.push(format!("{error:#}"));
+        }
+    }
+    loop {
+        match exited() {
+            Ok(true) => break,
+            Err(error) => {
+                failures.push(format!("{error:#}"));
+                break;
+            }
+            Ok(false) if Instant::now() >= deadline => {
+                failures.push("suspended child cleanup wait deadline exceeded".into());
+                break;
+            }
+            Ok(false) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    ensure!(failures.is_empty(), "{}", failures.join("; "));
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn startup_cleanup_attempts_all_owned_actions() {
+    use std::cell::Cell;
+    let called = Cell::new(0);
+    let cleanup = cleanup_failed_start(
+        || {
+            called.set(called.get() + 1);
+            anyhow::bail!("direct termination failed")
+        },
+        || {
+            called.set(called.get() + 1);
+            anyhow::bail!("job termination failed")
+        },
+        || Ok(false),
+        Instant::now(),
+    );
+    assert_eq!(called.get(), 2);
+    let original = anyhow::anyhow!("resume failed");
+    let error = crate::runtime::with_cleanup::<()>(Err(original), cleanup).unwrap_err();
+    for text in [
+        "resume failed",
+        "direct termination failed",
+        "job termination failed",
+        "deadline exceeded",
+    ] {
+        assert!(format!("{error:#}").contains(text));
+    }
+    assert!(cleanup_failed_start(|| Ok(()), || Ok(()), || Ok(true), Instant::now()).is_ok());
+}
+
 /// Launch ownership is established before a single instruction executes.
 /// This primitive enforces process/resource ownership; LPAC policy is separate.
 pub fn spawn_owned(command: &mut Command, limits: JobLimits) -> Result<(Child, WindowsJob)> {
     let mut job = WindowsJob::create(limits)?;
     command.creation_flags(0x0000_0004 | 0x0800_0000); // CREATE_SUSPENDED | CREATE_NO_WINDOW
     let mut child = command.spawn().context("create suspended Windows child")?;
-    job.state.advance(Lifecycle::Suspended)?;
     let process = child.as_raw_handle();
     let result = (|| {
+        job.state.advance(Lifecycle::Suspended)?;
         // SAFETY: both handles are live owned objects; suspended child cannot fork first.
         ensure!(
             unsafe { AssignProcessToJobObject(job.handle, process) } != 0,
@@ -385,13 +446,24 @@ pub fn spawn_owned(command: &mut Command, limits: JobLimits) -> Result<(Child, W
         Ok(())
     })();
     if let Err(error) = result {
-        let killed = child.kill();
-        let waited = child.wait();
-        let reaped = job.terminate();
-        if killed.is_err() || waited.is_err() || reaped.is_err() {
-            return Err(error.context("suspended child cleanup also failed"));
-        }
-        return Err(error);
+        let child = std::cell::RefCell::new(&mut child);
+        let cleanup = cleanup_failed_start(
+            || {
+                let mut child = child.borrow_mut();
+                match child.try_wait() {
+                    Ok(Some(_)) => Ok(()),
+                    Ok(None) => child.kill().context("terminate suspended child"),
+                    Err(error) => crate::runtime::with_cleanup(
+                        Err(error).context("observe suspended child"),
+                        child.kill().context("terminate suspended child"),
+                    ),
+                }
+            },
+            || job.terminate(),
+            || Ok(child.borrow_mut().try_wait()?.is_some()),
+            Instant::now() + Duration::from_secs(3),
+        );
+        return crate::runtime::with_cleanup(Err(error), cleanup);
     }
     Ok((child, job))
 }

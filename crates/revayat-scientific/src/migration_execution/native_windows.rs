@@ -83,33 +83,56 @@ fn verify_output(stdout: &[u8], stderr: &[u8]) -> Result<Vec<String>> {
         "Windows bootstrap markers missing, duplicated or out of order"
     );
     let stdout = std::str::from_utf8(stdout).context("Windows kernel stdout is not UTF-8")?;
-    let primary = stdout
-        .lines()
-        .filter(|line| line.starts_with("WINDOWS_KERNEL_CONTROL role=primary "))
-        .collect::<Vec<_>>();
-    let session = stdout.lines().filter(|line| line.starts_with("WINDOWS_KERNEL_SESSION original_access_denied=True restored_access_denied=True host_surface_restored=True volume_policy_restored=True wall_tree_terminated=True "))
-        .collect::<Vec<_>>();
-    let primary_ok = primary.len() == 1
-        && ["status=passed", "network=True", "quota=True"]
-            .iter()
-            .all(|field| {
-                primary[0]
-                    .split_ascii_whitespace()
-                    .filter(|part| part == field)
-                    .count()
-                    == 1
-            });
-    let session_ok = session.len() == 1
-        && session[0]
-            .split_ascii_whitespace()
-            .filter(|part| *part == "target_admitted=False")
-            .count()
-            == 1;
     ensure!(
-        primary_ok && session_ok,
+        stdout.ends_with('\n'),
+        "Windows kernel receipt stream is truncated"
+    );
+    require_record(
+        stdout,
+        "WINDOWS_KERNEL_CONTROL ",
+        &[
+            ("role", "primary"),
+            ("status", "passed"),
+            ("network", "True"),
+            ("quota", "True"),
+        ],
+    )?;
+    require_record(
+        stdout,
+        "WINDOWS_KERNEL_SESSION ",
+        &[
+            ("original_access_denied", "True"),
+            ("restored_access_denied", "True"),
+            ("host_surface_restored", "True"),
+            ("volume_policy_restored", "True"),
+            ("wall_tree_terminated", "True"),
+            ("target_admitted", "False"),
+        ],
+    )?;
+    Ok(stage_ids())
+}
+
+fn require_record(stdout: &str, marker: &str, required: &[(&str, &str)]) -> Result<()> {
+    let mut lines = stdout.lines().filter_map(|line| line.strip_prefix(marker));
+    let line = lines.next().context("Windows kernel receipt is missing")?;
+    ensure!(lines.next().is_none(), "Windows kernel receipt repeated");
+    let mut fields = BTreeMap::new();
+    for field in line.split_ascii_whitespace() {
+        let (name, value) = field
+            .split_once('=')
+            .context("Windows kernel receipt field is invalid")?;
+        ensure!(
+            !name.is_empty() && !value.is_empty() && fields.insert(name, value).is_none(),
+            "Windows kernel receipt field repeated or empty"
+        );
+    }
+    ensure!(
+        required
+            .iter()
+            .all(|(name, value)| fields.get(*name) == Some(value)),
         "Windows kernel controls or restored session receipt incomplete"
     );
-    Ok(stage_ids())
+    Ok(())
 }
 
 /// Called only after successful outer ownership recovery and both requested native gates.
@@ -131,8 +154,37 @@ pub fn record_windows_security_receipt(stdout: &[u8], stderr: &[u8]) -> Result<(
         workflow_ref: hosted_label("GITHUB_WORKFLOW_REF")?,
         stage_ids: stages,
     };
-    fs::create_dir_all(root.join("execution"))?;
-    write_json(&root.join("execution").join(RECEIPT), &receipt)
+    let path = receipt_path(&root)?;
+    fs::create_dir_all(path.parent().unwrap())?;
+    write_json(&path, &receipt)
+}
+
+fn receipt_path(root: &Path) -> Result<PathBuf> {
+    Ok(crate::distribution_paths::directory_path(&root.join("execution"))?.join(RECEIPT))
+}
+
+fn consume_receipt(root: &Path, report: &CollectedExecution) -> Result<Receipt> {
+    let path = receipt_path(root)?;
+    ensure!(
+        !crate::identity::is_link(&path)?,
+        "Windows receipt must be plain"
+    );
+    let expected = crate::identity::file_identity(&path, Some(65536))?;
+    let bytes = crate::resource::bounded_read(&path, 65536)?;
+    ensure!(
+        format!("{:x}", Sha256::digest(&bytes)) == expected.sha256,
+        "Windows receipt changed while reading"
+    );
+    let receipt = serde_json::from_slice(&bytes).context("invalid Windows security receipt")?;
+    verify_receipt(&receipt, report)?;
+    ensure!(
+        receipt_path(root)? == path
+            && !crate::identity::is_link(&path)?
+            && crate::identity::file_identity(&path, Some(65536))? == expected,
+        "Windows receipt ownership changed before consumption"
+    );
+    fs::remove_file(path)?;
+    Ok(receipt)
 }
 
 fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -188,24 +240,7 @@ pub(super) fn publish_windows_native_events(
     report: &CollectedExecution,
 ) -> Result<()> {
     let parent = output.parent().context("Windows report lacks parent")?;
-    let path = parent.join(RECEIPT);
-    let read = (|| {
-        ensure!(
-            !crate::identity::is_link(&path)?,
-            "Windows receipt must be plain"
-        );
-        crate::resource::bounded_read(&path, 65536)
-    })();
-    // Consume even an invalid receipt so it cannot be replayed or uploaded as a report.
-    // A failed producer has no receipt to remove; preserve its missing-read failure alone.
-    let cleanup = match fs::remove_file(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result.map_err(Into::into),
-    };
-    let bytes = runtime::with_cleanup(read, cleanup)?;
-    let receipt: Receipt =
-        serde_json::from_slice(&bytes).context("invalid Windows security receipt")?;
-    verify_receipt(&receipt, report)?;
+    let receipt = consume_receipt(root, report)?;
     let passed = events::passed_cases(report);
     let mut reports = Vec::new();
     for (population, name, compiled, filename) in [
@@ -382,6 +417,33 @@ mod tests {
             .collect()
     }
     #[test]
+    fn windows_receipt_rejects_contradictory_values() {
+        let primary =
+            "WINDOWS_KERNEL_CONTROL role=primary run=test status=passed network=True quota=True";
+        let session = "WINDOWS_KERNEL_SESSION original_access_denied=True restored_access_denied=True host_surface_restored=True volume_policy_restored=True wall_tree_terminated=True wall_actual_exit=00000001 target_admitted=False";
+        let stderr = markers();
+        for eol in ["\n", "\r\n"] {
+            let output = format!("{primary}{eol}{session}{eol}");
+            let native = stderr.replace("\r\n", "\n").replace('\n', eol);
+            assert_eq!(
+                verify_output(output.as_bytes(), native.as_bytes())
+                    .unwrap()
+                    .len(),
+                57
+            );
+        }
+        for invalid in [
+            format!("{primary} network=False\n{session}\n"),
+            format!("{primary} quota=True\n{session}\n"),
+            format!("{primary}\n{session} host_surface_restored=False\n"),
+            format!("{primary}\n{session} wall_actual_exit=00000001\n"),
+            format!("{primary}\n{session}"),
+            format!("{}\n{session}\n", primary.replace(" quota=True", "")),
+        ] {
+            assert!(verify_output(invalid.as_bytes(), stderr.as_bytes()).is_err());
+        }
+    }
+    #[test]
     fn missing_receipt_preserves_primary_read_failure_without_cleanup_noise() {
         let root = tempfile::tempdir().unwrap();
         let report = CollectedExecution {
@@ -410,9 +472,8 @@ mod tests {
         );
         assert!(!output.exists());
     }
-    #[test]
-    fn receipt_binding_and_all_standalone_cleanup_are_required() {
-        let mut report = CollectedExecution {
+    fn complete_report() -> CollectedExecution {
+        CollectedExecution {
             schema: 1,
             tested_sha: "a".repeat(40),
             run_id: "1".into(),
@@ -449,8 +510,11 @@ mod tests {
             error: None,
             discovery_exit: None,
             final_parity_verified: false,
-        };
-        let mut receipt = Receipt {
+        }
+    }
+
+    fn matching_receipt(report: &CollectedExecution) -> Receipt {
+        Receipt {
             schema: 1,
             tested_sha: report.tested_sha.clone(),
             run_id: report.run_id.clone(),
@@ -459,7 +523,61 @@ mod tests {
             workflow_ref: report.workflow_ref.clone(),
             job: report.job.clone(),
             stage_ids: stage_ids(),
-        };
+        }
+    }
+
+    #[test]
+    fn windows_receipt_ignores_custom_report_directory() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path();
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        fs::create_dir(root.join("tests"))?;
+        for name in [
+            "oracle",
+            "engine",
+            "runtime-preparation",
+            "coverage",
+            "native-stage",
+        ] {
+            let path = format!("tests/{name}-census.json");
+            fs::copy(checkout.join(&path), root.join(path))?;
+        }
+        let custom = root.join("custom");
+        fs::create_dir(&custom)?;
+        fs::create_dir(root.join("execution"))?;
+        let sentinel = custom.join(RECEIPT);
+        fs::write(&sentinel, "another report's file")?;
+        let default = root.join("execution").join(RECEIPT);
+        let report = complete_report();
+        let mut wrong_attempt = matching_receipt(&report);
+        wrong_attempt.run_attempt = "2".into();
+        write_json(&default, &wrong_attempt)?;
+        assert!(
+            publish_windows_native_events(root, &custom.join("native-debug.json"), &report)
+                .is_err()
+        );
+        assert!(default.is_file());
+        fs::remove_file(&default)?;
+        write_json(&default, &matching_receipt(&report))?;
+        publish_windows_native_events(root, &custom.join("native-debug.json"), &report)?;
+        assert!(custom.join("native-stage-debug.json").is_file());
+        assert!(!default.exists());
+        assert!(
+            publish_windows_native_events(root, &custom.join("native-debug.json"), &report)
+                .is_err()
+        );
+        assert_eq!(fs::read(sentinel)?, b"another report's file");
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_binding_and_all_standalone_cleanup_are_required() {
+        let mut report = complete_report();
+        let mut receipt = matching_receipt(&report);
         verify_receipt(&receipt, &report).unwrap();
         receipt.run_attempt = "2".into();
         assert!(verify_receipt(&receipt, &report).is_err());

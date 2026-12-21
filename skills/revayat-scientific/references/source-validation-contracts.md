@@ -107,3 +107,7 @@ header, while an actual duplicate header fails.
 - [Spec Kit workflows](https://github.github.com/spec-kit/reference/workflows.html):
   carry these requirements and acceptance evidence through the owner's configured
   local chain. Do not replace private Rules or treat a review gate as auto-approved.
+
+## Responsive and embedded figures
+
+List every local image candidate in the figure manifest, including alternatives in an image or picture source set. The figure number in an inline-image diagnostic counts candidates in document order, starting at one. Save that image as a separate local file, review it, and update the reference and manifest before delivery. Direct preview retains its own type and size limits for embedded data.

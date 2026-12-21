@@ -30,6 +30,61 @@ fn test_valid_review_accepts_exact_original_without_mutation() {
     assert!(!f.image.with_file_name("figure.png.orig").exists());
 }
 #[test]
+fn dark_review_rejects_mid_inspection_revision() {
+    use images::InspectionBoundary;
+
+    let f = F::new();
+    f.approve();
+    let before = (fs::read(&f.image).unwrap(), fs::read(&f.review).unwrap());
+    assert!(f.check().reviewed && !f.check().requires_review);
+    assert_eq!(
+        (fs::read(&f.image).unwrap(), fs::read(&f.review).unwrap()),
+        before
+    );
+
+    let second = F::new();
+    image::RgbImage::from_pixel(20, 20, image::Rgb([7, 7, 7]))
+        .save(&second.image)
+        .unwrap();
+    second.approve();
+    let mut swapped = false;
+    let result = images::inspect_observed(&f.image, |phase| {
+        if phase == InspectionBoundary::AfterDecode {
+            fs::copy(&second.image, &f.image)?;
+            fs::copy(&second.review, &f.review)?;
+            swapped = true;
+        }
+        Ok(())
+    });
+    assert!(
+        swapped && result.is_err(),
+        "accepted a different decoded image"
+    );
+    assert!(f.check().reviewed);
+
+    let mut changed = false;
+    let result = images::inspect_observed(&f.image, |phase| {
+        if phase == InspectionBoundary::BeforeReviewRead {
+            let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&f.review)?)?;
+            record["note"] = json!("A different review of these same bytes");
+            fs::write(&f.review, serde_json::to_vec(&record)?)?;
+            changed = true;
+        }
+        Ok(())
+    });
+    assert!(
+        changed && result.is_err(),
+        "accepted a different review record"
+    );
+    assert!(f.check().reviewed);
+
+    image::RgbaImage::from_pixel(20, 20, image::Rgba([0, 0, 0, 248]))
+        .save(&f.image)
+        .unwrap();
+    f.approve();
+    assert!(f.check().requires_review);
+}
+#[test]
 fn test_stale_review_is_rejected() {
     let f = F::new();
     f.approve();
@@ -274,4 +329,43 @@ fn png_color_metadata_is_never_silently_dropped() {
             .unwrap();
     }
     assert!(images::inspect(&f.image).is_err());
+}
+
+#[test]
+fn animated_webp_never_publishes_first_frame() {
+    use image::AnimationDecoder;
+    use std::io::Cursor;
+    fn chunk(id: &[u8], bytes: &[u8]) -> Vec<u8> {
+        let mut out = id.to_vec();
+        out.extend((bytes.len() as u32).to_le_bytes());
+        out.extend(bytes);
+        if bytes.len() % 2 == 1 {
+            out.push(0);
+        }
+        out
+    }
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("sample.webp");
+    let mut body = b"WEBP".to_vec();
+    body.extend(chunk(b"VP8X", &[2, 0, 0, 0, 1, 0, 0, 1, 0, 0]));
+    body.extend(chunk(b"ANIM", &[0; 6]));
+    for color in [0, 255] {
+        image::RgbImage::from_pixel(2, 2, image::Rgb([color; 3]))
+            .save(&file)
+            .unwrap();
+        assert!(images::inspect(&file).is_ok());
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 10, 0, 0, 0];
+        frame.extend_from_slice(&fs::read(&file).unwrap()[12..]);
+        body.extend(chunk(b"ANMF", &frame));
+    }
+    let data = chunk(b"RIFF", &body);
+    let decoder = image::codecs::webp::WebPDecoder::new(Cursor::new(&data)).unwrap();
+    assert_eq!(decoder.into_frames().collect_frames().unwrap().len(), 2);
+    for bytes in [&data[..], &data[..27]] {
+        fs::write(&file, bytes).unwrap();
+        assert!(images::inspect(&file).is_err());
+        assert!(images::prepare(std::slice::from_ref(&file), false).is_err());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        assert!(!file.with_extension("png").exists());
+    }
 }

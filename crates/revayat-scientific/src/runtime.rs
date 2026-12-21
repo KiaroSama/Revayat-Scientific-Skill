@@ -282,26 +282,11 @@ fn run_input_owned(
     if let Some(cwd) = &spec.cwd {
         command.current_dir(cwd);
     }
-    // A command nested inside the CLI worker stays in its surviving owner's
-    // group. Creating another group here would let a killed worker orphan it.
-    #[cfg(unix)]
-    let owns_group = std::env::var_os("REVAYAT_RUNTIME_GROUP").as_deref()
-        != Some(std::ffi::OsStr::new("inherit"));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        if owns_group {
-            command.process_group(0);
-        }
-        command.env("REVAYAT_RUNTIME_GROUP", "inherit");
-    }
     #[cfg(windows)]
     let (mut child, mut owner) =
         crate::windows_security::native::spawn_owned(&mut command, spec.windows_job)?;
     #[cfg(not(windows))]
     let mut child = command.spawn().context("cannot start external tool")?;
-    #[cfg(unix)]
-    let child_id = child.id();
     let writer = if let Some(input) = input {
         let bytes = input.to_vec();
         let mut pipe = child.stdin.take().context("missing process stdin")?;
@@ -411,12 +396,6 @@ fn run_input_owned(
     let cleanup = owner.finish();
     #[cfg(windows)]
     drop(owner); // close-on-kill fallback must precede joining diagnostic pipes.
-    #[cfg(unix)]
-    let cleanup = if owns_group {
-        kill_owned_group(child_id)
-    } else {
-        Ok(())
-    };
     let finalization = (|| -> Result<()> {
         let mut failures = Vec::new();
         #[cfg(windows)]
@@ -632,9 +611,29 @@ impl Drop for OperationLog {
     }
 }
 
+fn usable_executable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    metadata.is_file()
+}
+
 pub fn executable(name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
-    if path.components().count() > 1 && path.is_file() {
+    if path.is_absolute()
+        || path.components().count() > 1
+        || (name.contains('/') || cfg!(windows) && name.contains('\\'))
+    {
+        ensure!(
+            usable_executable(path),
+            "external tool is not available: {name}"
+        );
         return Ok(path.canonicalize()?);
     }
     for directory in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
@@ -644,7 +643,7 @@ pub fn executable(name: &str) -> Result<PathBuf> {
             vec![""]
         } {
             let candidate = directory.join(format!("{name}{suffix}"));
-            if candidate.is_file() {
+            if usable_executable(&candidate) {
                 return Ok(candidate.canonicalize()?);
             }
         }
@@ -666,6 +665,6 @@ pub fn run_supervised(spec: &CommandSpec) -> Result<CommandOutput> {
         let mut owned = spec.clone();
         owned.env.extend(scope.environment());
         let result = run(&owned);
-        with_cleanup(result, scope.finish())
+        with_command_cleanup(result, scope.finish())
     }
 }

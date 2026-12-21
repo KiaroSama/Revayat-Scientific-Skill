@@ -85,6 +85,13 @@ fn browser_protocol(args: &[String]) {
     )
     .unwrap();
     let mut socket = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+    let executable = Path::new(&args[0]);
+    let mode = executable.file_stem().unwrap().to_string_lossy();
+    let failed_navigation = mode.ends_with("-nav");
+    let failed_fonts = mode.ends_with("-font");
+    let unrelated = mode.ends_with("-unrelated");
+    let unserved = mode.ends_with("-unserved");
+    let mut navigation_url = String::new();
     loop {
         let message = match socket.read() {
             Ok(message) => message,
@@ -112,7 +119,19 @@ fn browser_protocol(args: &[String]) {
             "Browser.getVersion" => json!({"product":"Fixture/1","protocolVersion":"1.3"}),
             "Target.getTargets" => json!({"targetInfos":[{"type":"page","targetId":"fixture"}]}),
             "Target.attachToTarget" => json!({"sessionId":"fixture"}),
+            "Page.getFrameTree" => json!({"frameTree":{"frame":{"id":"main"}}}),
+            "Page.navigate" if failed_navigation => {
+                json!({"frameId":"main","errorText":"navigation failed"})
+            }
+            "Page.navigate" => json!({"frameId":"main","loaderId":"loader"}),
+            "Runtime.evaluate" if failed_fonts => {
+                json!({"exceptionDetails":{"text":"promise rejected"},"result":{"type":"object","subtype":"error"}})
+            }
+            "Runtime.evaluate" => json!({"result":{"type":"object","value":{}}}),
             "Page.printToPDF" => {
+                if mode != "browser-protocol" {
+                    fs::write(executable.parent().unwrap().join("print-called"), b"print").unwrap();
+                }
                 let mut pdf = Document::with_version("1.7");
                 let pages = pdf.new_object_id();
                 let content = pdf.add_object(lopdf::Stream::new(dictionary! {}, Vec::new()));
@@ -134,11 +153,52 @@ fn browser_protocol(args: &[String]) {
             ))
             .unwrap();
         if method == "Page.navigate" {
-            socket
+            navigation_url = request["params"]["url"].as_str().unwrap().to_owned();
+            if !unserved {
+                socket
                 .send(tungstenite::Message::Text(
-                    json!({"method":"Page.loadEventFired"}).to_string().into(),
+                    json!({
+                        "sessionId":"fixture","method":"Fetch.requestPaused",
+                        "params":{"requestId":"document","frameId":"main","resourceType":"Document",
+                        "request":{"url":request["params"]["url"],"method":"GET"}}
+                    })
+                    .to_string()
+                    .into(),
                 ))
                 .unwrap();
+            }
+        }
+        if method == "Fetch.fulfillRequest" || method == "Page.navigate" && unserved {
+            socket
+                .send(tungstenite::Message::Text(
+                    json!({
+                        "sessionId":"fixture","method":"Network.responseReceived",
+                        "params":{"type":"Document","frameId":"main","loaderId":"loader",
+                        "response":{"url":navigation_url,"status":200}}
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .unwrap();
+            socket
+                .send(tungstenite::Message::Text(
+                    json!({
+                        "sessionId":"fixture","method":"Page.loadEventFired"
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .unwrap();
+            socket.send(tungstenite::Message::Text(json!({
+                "sessionId":"fixture","method":"Page.lifecycleEvent",
+                "params":{"name":"load","frameId":if unrelated {"other"} else {"main"},"loaderId":"loader"}
+            }).to_string().into())).unwrap();
+            if unrelated {
+                socket
+                    .get_mut()
+                    .set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+            }
         }
         if method == "Page.printToPDF" {
             loop {
@@ -307,7 +367,8 @@ fn main() {
                 "early"
             };
             match mode.strip_prefix("browser-").unwrap_or(default) {
-                "protocol" => browser_protocol(&args),
+                "protocol" | "protocol-nav" | "protocol-font" | "protocol-unrelated"
+                | "protocol-unserved" | "protocol-observed" => browser_protocol(&args),
                 "silent" => loop {
                     thread::sleep(Duration::from_secs(60));
                 },

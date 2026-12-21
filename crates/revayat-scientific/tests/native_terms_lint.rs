@@ -133,6 +133,37 @@ fn test_duplicate_house_header_is_not_a_term_or_silent_reset() {
     );
 }
 #[test]
+fn extra_pairs_never_shift_empty_columns() {
+    let header = "\u{feff}english\tforbidden_fa\tscope\tlevels\n\n  # comment\n";
+    for (row, error) in [
+        ("\tگره\tuniversal\tall", "expected english"),
+        ("node\t\tuniversal\tall", "expected english"),
+        ("node\tگره\t", "expected english"),
+        ("node\tگره\tuniversal\t", "unsupported terminology level"),
+    ] {
+        let problem = terms::parse_pairs(&format!("{header}{row}\n"), "journal")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            problem.starts_with("row 4: ") && problem.contains(error),
+            "{problem}"
+        );
+    }
+    let valid = format!(
+        "{header}node\tگره\tuniversal\njournal\tنشریه\tspecific\tjournal\nsystem\tسامانه\tspecific\tsystem-docs\n"
+    );
+    for (level, expected) in [
+        ("journal", ["node", "journal"]),
+        ("system-docs", ["node", "system"]),
+    ] {
+        let rows = terms::parse_pairs(&valid, level).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+#[test]
 fn test_cli_rejects_malformed_ledger_without_changing_inputs() {
     let d = tempfile::tempdir().unwrap();
     let source = d.path().join("source.tex");
@@ -285,6 +316,7 @@ fn test_journal_terms_and_scoped_original_quote() {
     assert!(output.contains("missing-image"));
 }
 include!("native_terms_lint/listing.rs");
+include!("native_terms_lint/terminology_2_7.rs");
 #[test]
 fn test_fetch_allows_job_assets_and_denies_outside_network_and_attachments() {
     let d = tempfile::tempdir().unwrap();
@@ -380,6 +412,43 @@ fn test_inline_formatting_does_not_hide_visible_phrase() {
         assert_eq!(hits.len(), count, "{body}: {hits:?}");
         if count == 1 {
             assert_eq!((&hits[0].path, hits[0].line), (&p, 2));
+        }
+    }
+}
+#[test]
+fn persian_punctuation_bounds_terms() {
+    let directory = tempfile::tempdir().unwrap();
+    let pairs = [("node".into(), "گره".into(), "fixture".into())];
+    for (extension, open, close, protected) in [
+        (
+            "tex",
+            "\\begin{document}",
+            "\\end{document}",
+            "\\texttt{گره}",
+        ),
+        (
+            "html",
+            "<html lang=\"fa\" dir=\"rtl\"><body>",
+            "</body></html>",
+            "<code>گره</code>",
+        ),
+    ] {
+        let path = directory.path().join(format!("document.{extension}"));
+        for punctuation in ['،', '؛', '؟'] {
+            fs::write(&path, format!("{open}\n{punctuation}گره{punctuation}\n{punctuation}واژهها{punctuation}\nگرهی {protected}\n{close}")).unwrap();
+            let source = Source::load(&path).unwrap();
+            let found = lint::check(&source, &pairs, None, "system-docs").unwrap();
+            let mut relevant: Vec<_> = found
+                .iter()
+                .filter(|f| matches!(f.check.as_str(), "forbidden-fa" | "zwnj-plural"))
+                .map(|f| (f.check.as_str(), f.line))
+                .collect();
+            relevant.sort_by_key(|(_, line)| *line);
+            assert_eq!(
+                relevant,
+                [("forbidden-fa", 2), ("zwnj-plural", 3)],
+                "{extension} {punctuation}"
+            );
         }
     }
 }
@@ -631,4 +700,31 @@ fn multilingual_ambiguity_uses_full_unicode_casefold() {
     let hits = terms::candidate_brief("Straße STRASSE", rows).unwrap();
     assert_eq!(hits.len(), 2);
     assert!(hits.iter().all(|r| r.ambiguous));
+}
+
+#[test]
+fn guidance_names_current_native_tools() -> anyhow::Result<()> {
+    let pairs = include_str!("../../../skills/revayat-scientific/references/term-pairs.tsv");
+    let guide = include_str!("../../../skills/revayat-scientific/references/layout-and-images.md");
+    let current = |table: &str, images: &str| {
+        ["compiled", "lint --pairs", "terms.tsv"]
+            .iter()
+            .all(|s| table.contains(s))
+            && !table.contains("scripts/check-fa.py")
+            && images.contains("revayat-scientific figures")
+            && !images.contains("requires Pillow")
+    };
+    assert!(current(pairs, guide));
+    assert!(!current(&format!("{pairs}\n# scripts/check-fa.py"), guide));
+    assert!(!current(pairs, &format!("{guide}\nrequires Pillow")));
+    let tmp = tempfile::tempdir()?;
+    let file = tmp.path().join("extra.tsv");
+    fs::write(&file, "example\tنمونه\tuniversal\tall\n")?;
+    assert_eq!(
+        terms::load_pairs(std::slice::from_ref(&file), "journal")?[0].0,
+        "example"
+    );
+    fs::write(&file, "broken\t\tuniversal\n")?;
+    assert!(terms::load_pairs(&[file], "journal").is_err());
+    Ok(())
 }

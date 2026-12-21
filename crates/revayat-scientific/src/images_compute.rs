@@ -145,6 +145,29 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
+    fn gpu_unavailable_matches_cpu_without_driver() {
+        std::thread::spawn(|| {
+            opencl::simulate_unavailable();
+            let image = DynamicImage::ImageRgba8(RgbaImage::from_fn(1024, 1024, |x, y| {
+                image::Rgba([x as u8, y as u8, (x ^ y) as u8, x.wrapping_mul(y) as u8])
+            }));
+            let expected = convert_with(image.clone(), ComputeMode::Cpu, true);
+            assert!(opencl::unused());
+            assert_eq!(opencl::simulated_probes(), 0);
+            for _ in 0..2 {
+                assert_eq!(
+                    convert_with(image.clone(), ComputeMode::Gpu, true),
+                    expected
+                );
+            }
+            assert_eq!(opencl::simulated_probes(), 1);
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
     fn plain_srgb_preparation_avoids_gpu_without_thumbnail_work() {
         let image = RgbImage::new(1024, 1024);
         let (_, preview) = convert_with(DynamicImage::ImageRgb8(image), ComputeMode::Gpu, false);

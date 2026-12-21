@@ -153,6 +153,62 @@ fn test_nested_tex_closure_is_captured_without_modifying_inputs() -> Result<()> 
     Ok(())
 }
 #[test]
+fn build_protects_consumed_review_record() -> Result<()> {
+    for edit in ["destination", "remove", "replace", "light"] {
+        let f = Fixture::new()?;
+        let review = f.root.join("figure.png.review.json");
+        let mut receipt = Vec::new();
+        if edit != "light" {
+            image::RgbImage::from_pixel(24, 24, image::Rgb([0, 0, 0])).save(&f.asset)?;
+            receipt = serde_json::to_vec(&serde_json::json!({
+                "version": 1, "sha256": build::file_hash(&f.asset)?,
+                "decision": "preserve-dark-original", "note": "Compared with the source"
+            }))?;
+            fs::write(&review, &receipt)?;
+        }
+        let mut outputs = f.outputs();
+        if edit == "destination" {
+            outputs[1] = review.clone();
+        }
+        let created = BuildGuard::create(&f.record, &f.inputs()?, &outputs);
+        assert_eq!(created.is_err(), edit == "destination");
+        if edit == "destination" {
+            assert_eq!(fs::read(&review)?, receipt);
+        } else {
+            pdf(&f.working)?;
+            match edit {
+                "remove" => fs::remove_file(&review)?,
+                "replace" => fs::write(&review, [&receipt[..], b"\n"].concat())?,
+                _ => {}
+            }
+            let digest = build::file_hash(&f.working)?;
+            let sealed = BuildGuard::seal(&f.record, &f.working, &digest);
+            assert_eq!(sealed.is_ok(), edit == "light");
+        }
+        f.unchanged()?;
+    }
+    Ok(())
+}
+#[test]
+fn build_limits_html_before_materialization() -> Result<()> {
+    let f = Fixture::new()?;
+    let mut html = fs::read(&f.source)?;
+    html.resize(16 * 1024 * 1024, b' ');
+    fs::write(&f.source, &html)?;
+    assert!(f.inputs()?.contains(&f.asset));
+    html.push(0xff);
+    fs::write(&f.source, &html)?;
+    let error = f.inputs().unwrap_err().to_string();
+    assert!(error.contains("not a bounded regular file"), "{error}");
+    fs::write(&f.source, b"<p>\xff</p>")?;
+    assert!(f.inputs().unwrap_err().to_string().contains("utf-8"));
+    use revayat_scientific::resource::bounded_read;
+    assert_eq!(bounded_read(&f.source, 8)?, b"<p>\xff</p>");
+    assert!(bounded_read(&f.source, 7).is_err());
+    assert!(!f.record.exists());
+    f.unchanged()
+}
+#[test]
 fn test_each_preview_collision_is_rejected_before_mutation() -> Result<()> {
     for role in ["first", "last", "mid"] {
         let f = Fixture::new()?;
@@ -393,6 +449,43 @@ fn test_delivery_rejects_changed_staging_and_preserves_previous_output() -> Resu
     f.unchanged()
 }
 #[test]
+fn delivery_rejects_late_snapshot_drift() -> Result<()> {
+    for edit in ["terms", "working PDF", "guard"] {
+        let f = Fixture::new()?;
+        f.create()?;
+        f.seal()?;
+        let (path, replacement) = match edit {
+            "terms" => (&f.terms, b"changed\tterms\n".to_vec()),
+            "working PDF" => (&f.working, b"different working PDF".to_vec()),
+            _ => {
+                let mut guard = BuildGuard::check(&f.record, None)?;
+                guard.outputs[1] = f.root.join("different-delivery.pdf");
+                (&f.record, serde_json::to_vec(&guard)?)
+            }
+        };
+        let result = BuildGuard::deliver_observed(&f.record, |phase, _, _| {
+            if phase == DeliveryBoundary::BeforePublication {
+                fs::write(path, &replacement)?;
+            }
+            Ok(())
+        });
+        assert!(result.is_err(), "delivery accepted an edit to {edit}");
+        f.unchanged()?;
+        assert_eq!(fs::read(path)?, replacement);
+        if edit == "guard" {
+            BuildGuard::check(&f.record, None)?;
+        }
+    }
+
+    let f = Fixture::new()?;
+    f.create()?;
+    f.seal()?;
+    let sealed = fs::read(&f.working)?;
+    BuildGuard::deliver(&f.record)?;
+    assert_eq!(fs::read(&f.output)?, sealed);
+    Ok(())
+}
+#[test]
 fn test_delivery_rejects_a_source_revision_copied_as_a_new_baseline() -> Result<()> {
     limits::growing_delivery()?;
     let f = Fixture::new()?;
@@ -545,6 +638,40 @@ fn test_sample_batch_validates_every_png_before_replacing_any_preview() -> Resul
     assert!(BuildGuard::publish_previews(&f.record, &stages).is_err());
     for sample in &f.samples {
         assert_eq!(fs::read(sample)?, b"previous preview");
+    }
+    Ok(())
+}
+#[test]
+fn preview_publication_rejects_late_revision() -> Result<()> {
+    for edit in ["working PDF", "source", "stage", "none"] {
+        let f = Fixture::new()?;
+        f.create()?;
+        f.seal()?;
+        let stages = f.stages()?;
+        let admitted = fs::read(&stages[0])?;
+        for old in &f.samples {
+            fs::write(old, b"previous preview")?;
+        }
+        let result = BuildGuard::publish_previews_observed(&f.record, &stages, |phase, path| {
+            match (edit, phase) {
+                ("working PDF", Boundary::BeforeReplace) if path == f.samples[1] => {
+                    fs::write(&f.working, b"different working edition")?;
+                }
+                ("source", Boundary::BeforeFinalize) => fs::write(&f.terms, b"edited terms")?,
+                ("stage", Boundary::BeforeCommit) if path == f.samples[0] => {
+                    image::RgbImage::from_pixel(24, 24, image::Rgb([25, 25, 25]))
+                        .save(&stages[0])?;
+                }
+                _ => {}
+            }
+            Ok(())
+        });
+        assert_eq!(result.is_ok(), edit == "none", "{edit}: {result:?}");
+        let expected = [b"previous preview", admitted.as_slice()][usize::from(edit == "none")];
+        for sample in &f.samples {
+            assert_eq!(fs::read(sample)?, expected);
+        }
+        f.unchanged()?;
     }
     Ok(())
 }

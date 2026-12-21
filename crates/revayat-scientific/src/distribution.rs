@@ -1,13 +1,15 @@
 //! Native, bounded skill payloads and recoverable multi-host installation.
-use crate::distribution_paths::{directory_path, distinct_targets, key, protected_location};
-use crate::identity::{Fingerprint, ObjectId, file_identity, is_link, path_object_id};
+use crate::distribution_paths::{
+    collision_key, directory_path, distinct_targets, key, protected_location,
+};
+use crate::identity::{Fingerprint, ObjectId, file_identity, is_link, object_id, path_object_id};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 #[path = "distribution_recovery.rs"]
 mod recovery;
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::BTreeMap,
     fs::{self, File, OpenOptions},
     io::{Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -193,11 +195,23 @@ impl Payload {
                 fingerprint,
             });
         }
-        let mut names = HashSet::new();
-        ensure!(
-            files.iter().all(|f| names.insert(key(&f.relative))),
-            "duplicate or case-colliding payload entries"
-        );
+        let mut names = BTreeMap::new();
+        for row in &files {
+            for name in row
+                .relative
+                .ancestors()
+                .filter(|name| !name.as_os_str().is_empty())
+            {
+                if let Some(previous) = names.insert(collision_key(name), name) {
+                    ensure!(
+                        previous == name && name != row.relative,
+                        "case-colliding payload entries: {} and {}",
+                        previous.display(),
+                        name.display()
+                    );
+                }
+            }
+        }
         files.sort_by(|a, b| a.relative.cmp(&b.relative));
         ensure!(
             files.iter().any(|f| f.relative == Path::new("SKILL.md")),
@@ -277,6 +291,10 @@ pub fn snapshot(path: &Path) -> Result<Option<TreeSnapshot>> {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InstallBoundary {
+    BeforeLockWrite(usize),
+    BeforeLockSync(usize),
+    BeforeLockIdentity(usize),
+    BeforeInitialStageSnapshot(usize),
     BeforeCopy(usize),
     AfterCopy(usize),
     Staged(usize),
@@ -293,6 +311,14 @@ pub enum InstallBoundary {
     BeforeStageCleanup(usize),
 }
 #[derive(Serialize)]
+struct FoldedLock {
+    path: PathBuf,
+    identity: ObjectId,
+    #[serde(skip)]
+    handle: File,
+}
+
+#[derive(Serialize)]
 struct Target {
     destination: PathBuf,
     stage: PathBuf,
@@ -302,6 +328,12 @@ struct Target {
     stage_identity: Option<ObjectId>,
     lock: PathBuf,
     lock_identity: ObjectId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folded_lock: Option<FoldedLock>,
+    #[serde(skip)]
+    retain_stage: bool,
+    #[serde(skip)]
+    partial: recovery::PartialStage,
     #[serde(skip)]
     _handle: File,
 }
@@ -320,8 +352,8 @@ fn mkdirs(path: &Path, created: &mut Vec<(PathBuf, ObjectId)>) -> Result<()> {
     }
     Ok(())
 }
-fn lock_path(destination: &Path) -> PathBuf {
-    let hash = format!("{:x}", Sha256::digest(key(destination).as_bytes()));
+fn lock_path(destination: &Path, name: &str) -> PathBuf {
+    let hash = format!("{:x}", Sha256::digest(name.as_bytes()));
     destination
         .parent()
         .unwrap()
@@ -330,15 +362,34 @@ fn lock_path(destination: &Path) -> PathBuf {
 fn same(path: &Path, expected: &Option<TreeSnapshot>) -> bool {
     snapshot(path).ok().as_ref() == Some(expected)
 }
-fn journal(path: &Path, targets: &[Target]) -> Result<()> {
+
+fn journal(path: &Path, targets: &[Target]) -> Result<Fingerprint> {
+    let targets =
+        serde_json::to_value(targets).context("installation recovery plan cannot be serialized")?;
+    let plan = serde_json::json!({"version":1,"operation":"recoverable-skill-install","instruction":"Stop other installers. Compare every destination, stage, backup and lock before restoring. Retain this complete plan until all targets are resolved.","targets":targets});
     let mut journal = OpenOptions::new().create_new(true).write(true).open(path)?;
-    serde_json::to_writer_pretty(
-        &mut journal,
-        &serde_json::json!({"version":1,"operation":"recoverable-skill-install","instruction":"Stop other installers. Compare every destination, stage, backup and lock before restoring. Retain this complete plan until all targets are resolved.","targets":targets}),
-    )?;
+    serde_json::to_writer_pretty(&mut journal, &plan)?;
     journal.write_all(b"\n")?;
     journal.sync_all()?;
-    Ok(())
+    let size = journal.stream_position()?;
+    let identity = object_id(&journal)?;
+    drop(journal);
+    let mut digest = Sha256::new();
+    serde_json::to_writer_pretty(&mut digest, &plan)?;
+    digest.update(b"\n");
+    ensure!(
+        !is_link(path)?,
+        "installation recovery journal became a link"
+    );
+    let fingerprint = file_identity(path, Some(size))?;
+    ensure!(
+        fingerprint.identity == identity
+            && fingerprint.size == size
+            && fingerprint.sha256 == format!("{:x}", digest.finalize())
+            && !is_link(path)?,
+        "installation recovery journal changed while writing"
+    );
+    Ok(fingerprint)
 }
 pub fn install_targets(
     destinations: &[PathBuf],
@@ -410,14 +461,13 @@ pub fn install_observed(
                 true,
             )?;
             mkdirs(&backup_root, &mut created)?;
-            let lock = lock_path(dest);
-            let mut handle = OpenOptions::new()
+            let lock = lock_path(dest, &key(dest));
+            let handle = OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&lock)?;
-            handle.write_all(run_id.as_bytes())?;
-            handle.sync_all()?;
-            let lock_identity = path_object_id(&lock)?;
+            let lock_identity = object_id(&handle)
+                .context("installation lock identity unavailable; unresolved lock retained")?;
             let stage = parent.join(format!(".revayat-scientific-stage-{run_id}-{index}"));
             let backup = backup_root.join(format!("{NAME}-{run_id}-{index}"));
             targets.push(Target {
@@ -429,8 +479,36 @@ pub fn install_observed(
                 stage_identity: None,
                 lock,
                 lock_identity,
+                folded_lock: None,
+                retain_stage: false,
+                partial: recovery::PartialStage::default(),
                 _handle: handle,
             });
+            let target = targets.last_mut().unwrap();
+            // Keep the legacy lock for older installers. New installers also
+            // contend on the folded name when the two spellings differ.
+            let path = lock_path(dest, &collision_key(dest));
+            if path != target.lock {
+                let handle = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&path)?;
+                let identity = object_id(&handle)
+                    .context("folded lock identity unavailable, unresolved lock retained")?;
+                let extra = target.folded_lock.insert(FoldedLock {
+                    path,
+                    identity,
+                    handle,
+                });
+                extra.handle.write_all(run_id.as_bytes())?;
+                extra.handle.sync_all()?;
+            }
+            observe(InstallBoundary::BeforeLockWrite(index), &target.lock)?;
+            target._handle.write_all(run_id.as_bytes())?;
+            observe(InstallBoundary::BeforeLockSync(index), &target.lock)?;
+            target._handle.sync_all()?;
+            observe(InstallBoundary::BeforeLockIdentity(index), &target.lock)?;
+            recovery::verify_lock(target)?;
         }
         let root = targets[0]
             .destination
@@ -441,6 +519,8 @@ pub fn install_observed(
         recovery = Some(recovery::Root {
             identity: path_object_id(&root)?,
             path: root.clone(),
+            journal: None,
+            prepared_journal: None,
         });
         #[cfg(unix)]
         {
@@ -448,53 +528,53 @@ pub fn install_observed(
             fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
         }
         recovery.as_ref().unwrap().verify()?;
-        for target in &mut targets {
+        for (index, target) in targets.iter_mut().enumerate() {
             fs::create_dir(&target.stage)?;
             target.stage_identity = Some(path_object_id(&target.stage)?);
-            target.prepared = snapshot(&target.stage)?;
-            target._handle.set_len(0)?;
-            target._handle.seek(SeekFrom::Start(0))?;
-            target
-                ._handle
-                .write_all(root.join("recovery.json").to_string_lossy().as_bytes())?;
-            target._handle.sync_all()?;
+            observe(
+                InstallBoundary::BeforeInitialStageSnapshot(index),
+                &target.stage,
+            )?;
+            let prepared = recovery::prepared_stage(target).inspect_err(|_| {
+                target.retain_stage = true;
+            })?;
+            target.prepared = Some(prepared);
+            recovery::verify_lock(target)?;
+            let journal_path = root.join("recovery.json");
+            for handle in std::iter::once(&mut target._handle)
+                .chain(target.folded_lock.iter_mut().map(|extra| &mut extra.handle))
+            {
+                handle.set_len(0)?;
+                handle.seek(SeekFrom::Start(0))?;
+                handle.write_all(journal_path.to_string_lossy().as_bytes())?;
+                handle.sync_all()?;
+            }
         }
         observe(InstallBoundary::BeforeInitialJournal, &root)?;
         recovery.as_ref().unwrap().verify()?;
-        journal(&root.join("recovery.json"), &targets)?;
+        recovery.as_mut().unwrap().journal = Some(journal(&root.join("recovery.json"), &targets)?);
         observe(InstallBoundary::BeforeJournal, &root)?;
+        recovery.as_ref().unwrap().verify()?;
         for (index, target) in targets.iter_mut().enumerate() {
             for (count, row) in payload.files.iter().enumerate() {
                 observe(InstallBoundary::BeforeCopy(count), &target.stage)?;
-                let dest = target.stage.join(&row.relative);
-                fs::create_dir_all(dest.parent().unwrap())?;
-                fs::copy(&row.source, &dest)?;
-                #[cfg(unix)]
-                if row.relative.starts_with("bin") {
-                    use std::os::unix::fs::PermissionsExt;
-                    fs::set_permissions(&dest, fs::Permissions::from_mode(0o755))?;
-                }
-                ensure!(
-                    file_identity(&dest, Some(MAX_PAYLOAD_BYTES))?.same_bytes(&row.fingerprint),
-                    "staged payload differs from source"
-                );
+                let dest = recovery::copy_install_file(row, target)?;
                 observe(InstallBoundary::AfterCopy(count), &dest)?;
             }
-            for row in &payload.files {
-                ensure!(
-                    file_identity(&target.stage.join(&row.relative), Some(MAX_PAYLOAD_BYTES))?
-                        .same_bytes(&row.fingerprint),
-                    "staged payload differs from the checked source"
-                );
-            }
-            target.prepared = snapshot(&target.stage)?;
+            let prepared = recovery::prepared_stage(target).inspect_err(|_| {
+                target.retain_stage = true;
+            })?;
+            target.prepared = Some(prepared);
             observe(InstallBoundary::Staged(index), &target.stage)?;
         }
         payload.verify()?;
         recovery.as_ref().unwrap().verify()?;
-        journal(&root.join("prepared.json"), &targets)?;
-        recovery.as_ref().unwrap().verify()?;
+        let recovery_root = recovery.as_mut().unwrap();
+        recovery_root.prepared_journal = Some(journal(&root.join("prepared.json"), &targets)?);
+        recovery_root.verify()?;
         fs::rename(root.join("prepared.json"), root.join("recovery.json"))?;
+        recovery_root.journal = recovery_root.prepared_journal.take();
+        recovery_root.verify()?;
         observe(InstallBoundary::AfterJournal, &root)?;
         for (index, target) in targets.iter().enumerate() {
             observe(InstallBoundary::BeforeActivate(index), &target.destination)?;
@@ -504,30 +584,35 @@ pub fn install_observed(
                 same(&target.destination, &target.old),
                 "installation target changed during staging"
             );
-            ensure!(
-                path_object_id(&target.lock)? == target.lock_identity,
-                "installation lock ownership changed"
-            );
-            ensure!(
-                same(&target.stage, &target.prepared),
-                "installation stage changed before activation"
-            );
+            recovery::verify_lock(target)?;
+            recovery::verify_prepared_stage(target)?;
             if target.old.is_some() {
+                ensure!(
+                    same(&target.backup, &None),
+                    "installation backup address occupied"
+                );
                 fs::rename(&target.destination, &target.backup)?;
             }
             observe(
                 InstallBoundary::BeforeStageActivate(index),
                 &target.destination,
             )?;
+            recovery::verify_lock(target)?;
+            ensure!(
+                same(&target.destination, &None) && same(&target.backup, &target.old),
+                "installation ownership changed before stage activation"
+            );
+            recovery::verify_prepared_stage(target)?;
             fs::rename(&target.stage, &target.destination)?;
             observe(InstallBoundary::AfterActivate(index), &target.destination)?;
         }
         observe(InstallBoundary::BeforeCleanup, &targets[0].destination)?;
         recovery.as_ref().unwrap().verify()?;
         for target in &targets {
+            recovery::verify_lock(target)?;
             ensure!(
-                path_object_id(&target.lock)? == target.lock_identity,
-                "installation recovery required: lock ownership changed"
+                same(&target.destination, &target.prepared) && same(&target.backup, &target.old),
+                "installation or backup changed during activation"
             );
         }
         Ok(())
@@ -540,10 +625,24 @@ pub fn install_observed(
         .filter(|t| t.old.is_some())
         .map(|t| t.backup.clone())
         .collect();
-    for (index, target) in targets.iter().enumerate() {
-        observe(InstallBoundary::BeforeStageCleanup(index), &target.stage)?;
+    let cleaned = (|| -> Result<()> {
+        for (index, target) in targets.iter().enumerate() {
+            observe(InstallBoundary::BeforeStageCleanup(index), &target.stage)?;
+        }
+        recovery::cleanup(
+            &targets,
+            recovery.as_ref(),
+            &[],
+            recovery::CleanupMode::Committed,
+        )
+    })();
+    if let Err(error) = cleaned {
+        return Err(recovery::located(
+            error,
+            recovery.as_ref(),
+            "installation cleanup needs recovery",
+        ));
     }
-    recovery::cleanup(&targets, recovery.as_ref(), &[])?;
     Ok(backups)
 }
 pub fn repository_root() -> Result<PathBuf> {
@@ -579,24 +678,32 @@ pub fn cli_install(args: &[String]) -> Result<i32> {
         opts.scope != "project" || opts.path.is_some(),
         "--scope project requires --path"
     );
-    let (repository, source) = if let Ok(repository) = repository_root() {
+    let binary = std::env::current_exe()?;
+    let adjacent = binary
+        .parent()
+        .filter(|path| path.file_name().is_some_and(|name| name == "bin"))
+        .and_then(Path::parent)
+        .filter(|path| {
+            !path.join("Cargo.toml").is_file()
+                || !path.join("skills").join(NAME).join("SKILL.md").is_file()
+        });
+    let (repository, source) = if let Some(source) = adjacent
+        && std::env::var_os("REVAYAT_REPOSITORY").is_none()
+    {
+        skill_identity(source)
+            .context("installed skill source beside the executable is invalid")?;
+        (
+            source
+                .parent()
+                .context("skill source lacks parent")?
+                .to_owned(),
+            source.to_owned(),
+        )
+    } else {
+        let repository = repository_root()?;
         let source = repository.join("skills").join(NAME);
         (repository, source)
-    } else {
-        let executable = std::env::current_exe()?;
-        let source = executable
-            .parent()
-            .and_then(Path::parent)
-            .context("installed skill source is unavailable")?
-            .to_owned();
-        skill_identity(&source)?;
-        let repository = source
-            .parent()
-            .context("skill source lacks parent")?
-            .to_owned();
-        (repository, source)
     };
-    let binary = std::env::current_exe()?;
     let payload = Payload::collect(&source, Some(&binary))?;
     let destinations = if let Some(dest) = opts.dest {
         vec![dest]

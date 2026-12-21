@@ -22,18 +22,13 @@ Install the toolchain selected by `rust-toolchain.toml`, then run from the repos
 ```console
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo build --locked --workspace --all-targets
-cargo test --locked --workspace --all-targets --no-fail-fast -- --test-threads=1
-cargo build --locked --release --workspace --bins
-cargo run --locked --bin revayat-scientific -- migration-check
-cargo run --locked --bin revayat-scientific -- validate
+cargo test --locked -p revayat-scientific --test distribution_package -- host_guides_describe_one_executable --test-threads=1
 ```
 
-The published CLI can run by itself. Build the full workspace for development
-because the test runner, Linux isolation fixtures, notice generator and Windows
-authority checks exercise dedicated test binaries. These tools stay outside
-the signed archives. The release workflow builds only the application for the
-requested target.
+The published CLI can run by itself. The hosted full workspace builds also
+compile the test runner, Linux isolation fixtures, notice generator and Windows
+authority binaries. These tools stay outside the signed archives. The release
+workflow builds only the application for the requested target.
 Development and test profiles use level-one
 optimization for bounded parsing and repeated payload hashing, and strip symbols
 so the combined native payload remains under its unchanged 64 MiB admission
@@ -68,6 +63,17 @@ missing receipts, scanner errors and inconsistent reports cannot become clean sc
 
 ## Hosted checks
 
+Run complete suites, coverage, benchmarks and release builds in hosted CI. The
+workflows and the exact run attempt define the acceptance record.
+
+```console
+cargo build --locked --workspace --all-targets
+cargo test --locked --workspace --all-targets --no-fail-fast -- --test-threads=1
+cargo build --locked --release --workspace --bins
+cargo run --locked --bin revayat-scientific -- migration-check
+cargo run --locked --bin revayat-scientific -- validate
+```
+
 Dispatch CI on the exact pushed revision with `gh workflow run ci.yml --ref main -f base_ref=<previous-full-sha>`.
 Confirm the run's head SHA before accepting it. Gitleaks runs independently on all branch and tag pushes, PRs, a weekly schedule and manual dispatch. Branch filtering previously omitted some pushes.
 The portable matrix builds every debug target
@@ -80,14 +86,31 @@ the Linux/Windows build matrix, execution reports and final statuses.
 
 The supplied base SHA scopes identity and dependency checks. LLVM profiles from
 Linux portable, scientific, native security, quality and reconciliation jobs
-are merged before counting functions in production source paths. LLVM reads
+are merged before counting functions under `crates/revayat-scientific/src` and
+`tests/security/windows/registry-authority/src`. The first root includes native
+application and tool code. LLVM reads
 both the test harnesses and all ten program binaries, including the helpers
 launched as child processes. A function called by several jobs counts once.
+The ten programs are `revayat-scientific`, `revayat-process-owner`,
+`revayat-test-tool`, `revayat-test-runner`, `license-notices`,
+`revayat-gitleaks-git`, `revayat-quota-worker`, `revayat-tex-entry`,
+`revayat-sandbox-probe` and `revayat-security-worker`. The JSON receipt breaks
+out application, tool and registry-authority function counts.
 The aggregate job publishes the measured
 function percentage as the `coverage` status and saves the exact numerator and
 denominator in `linux-function-coverage`. Coverage must exceed 85%. This number
 does not measure Windows-only functions. The separate behavior inventories
 continue to require all platform reports.
+
+The standard GPU fallback test simulates an unavailable OpenCL device and
+checks CPU-equivalent pixels and thumbnails without loading a driver. Test
+real device parity only on a separately approved host equipped with OpenCL.
+
+```console
+cargo test --locked -p revayat-scientific --features gpu-hardware-test --lib gpu_pixels_and_thumbnail_match_cpu -- --nocapture
+```
+
+Record the named device and the passing pixel and thumbnail comparisons.
 
 The Linux signing regression uses the public `SHA256SUMS` and detached
 signature from [v2.2.3](https://github.com/KiaroSama/Revayat-Scientific-Skill/releases/tag/v2.2.3).
@@ -102,7 +125,7 @@ while the container runs the normal worker and process owner without LLVM.
 Only the instrumented debug hosts select this fixed location at compile time.
 The worker's environment, identity checks and all 36 case requirements remain intact.
 
-For version 2.6.0 dispatch the signed release workflow with tag `2.6` after CI
+For version 2.7.0 dispatch the signed release workflow with tag `2.7` after CI
 and the push scan pass on main. The release helper checks the latest matching
 runs and the current main SHA before signing. Each Windows package contains one executable with a
 timestamped SHA-256 Authenticode signature. The protected signing environment
@@ -200,14 +223,18 @@ and its linked revision inventory. External document engines retain their own
 implementations and licenses. This checkout contains no separate web application
 or Cloudflare Worker source tree; HTML document templates remain document assets.
 
-## Publication evidence for 2.6
+## Figure benchmark and publication evidence
 
 The Linux portable job runs the admission comparison with `REVAYAT_BENCH_FIGURES=1`.
 The benchmark uses a 4096 × 3072 RGB PNG. Seven pairs alternate the prior eager
 statistics path and the default path that omits unnecessary work. It checks
 the decoded pixels, source identity, inversion decision and encoded PNG.
-Compare the two median microsecond values in the CI log. These timings cover
-image preparation only and exclude model inference and rendering.
+CI requires a fresh, nonempty `receipt.json` and uploads it as the
+`figure-benchmark-<attempt>` artifact. The version 1 receipt records the commit,
+workflow run, attempt, job, byte parity, seven timing pairs in measurement order,
+and the two medians in microseconds. Compare those medians to assess figure
+admission. Rendering, model inference and whole-document processing are outside
+the measurement.
 
 The final CI reporter generates `ci.svg` and `coverage.svg` from the validated
 job results and the coverage status linked to that run. A missing or stale

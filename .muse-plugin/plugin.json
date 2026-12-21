@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "name": "revayat-scientific",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
   "displayName": "Revayat Scientific",
   "compat": {

@@ -141,10 +141,15 @@ pub fn aggregate(
         }
     }
     let ledger = ledger.context("ledger required")?;
+    ensure!(
+        !ledger.identities.is_empty() && !ledger.obligations.is_empty(),
+        "behavior inventory is empty"
+    );
     crate::migration::unique_names(ledger.identities.iter().map(|value| value.id.as_str()))?;
     crate::migration::unique_names(ledger.obligations.iter().map(|value| value.id.as_str()))?;
     validate_obligation_scopes(&ledger)?;
-    let mut verified = 0;
+    let mut behavior_verified = 0;
+    let mut operations_verified = 0;
     let mut failures = Vec::new();
     if census == "public" {
         match super::events::reconcile_operations(
@@ -159,7 +164,7 @@ pub fn aggregate(
                 &super::hosted_label("GITHUB_WORKFLOW_REF")?,
             ),
         ) {
-            Ok(count) => verified += count,
+            Ok(count) => operations_verified = count,
             Err(_) => failures.push("required nonflat operation evidence incomplete".into()),
         }
     } else {
@@ -176,7 +181,7 @@ pub fn aggregate(
         }) {
             // Reconciliation still rejects nested identities without actual native witnesses.
             match super::reconciliation::reconcile_collected(root, &ledger, report, census) {
-                Ok(count) => verified += count,
+                Ok(count) => behavior_verified += count,
                 Err(_) => failures.push(format!(
                     "{}/{}/{}",
                     report.tier, report.platform, report.profile
@@ -189,6 +194,6 @@ pub fn aggregate(
         "behavior reconciliation incomplete in scopes: {}",
         failures.join(", ")
     );
-    ensure!(verified > 0, "no behavior obligations reconciled");
-    Ok(verified)
+    ensure!(behavior_verified > 0, "no behavior obligations reconciled");
+    Ok(behavior_verified + operations_verified)
 }

@@ -18,7 +18,11 @@ pub(super) struct DevTools<'a> {
     policy: &'a mut ResourcePolicy,
     pub(super) deadline: Instant,
     failed: bool,
-    loaded: bool,
+    main_frame: Option<String>,
+    main_url: Option<String>,
+    main_served: bool,
+    responses: std::collections::BTreeSet<String>,
+    loaded: std::collections::BTreeSet<String>,
     diagnostics: &'a Diagnostics,
 }
 impl<'a> DevTools<'a> {
@@ -69,7 +73,11 @@ impl<'a> DevTools<'a> {
             policy,
             deadline: Instant::now() + Duration::from_secs(120),
             failed: false,
-            loaded: false,
+            main_frame: None,
+            main_url: None,
+            main_served: false,
+            responses: std::collections::BTreeSet::new(),
+            loaded: std::collections::BTreeSet::new(),
             diagnostics,
         })
     }
@@ -146,6 +154,9 @@ impl<'a> DevTools<'a> {
         }
     }
     fn event(&mut self, message: &Value) -> Result<()> {
+        if self.session.is_some() && message["sessionId"].as_str() != self.session.as_deref() {
+            return Ok(());
+        }
         match message["method"].as_str().unwrap_or("") {
             "Fetch.requestPaused" => {
                 let params = &message["params"];
@@ -178,6 +189,12 @@ impl<'a> DevTools<'a> {
                                 _ => mime,
                             };
                             self.send("Fetch.fulfillRequest",json!({"requestId":id,"responseCode":200,"body":STANDARD.encode(bytes),"responseHeaders":[{"name":"Content-Type","value":content_type},{"name":"Content-Security-Policy","value":"script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"}]}))?;
+                            if params["resourceType"] == "Document"
+                                && params["frameId"].as_str() == self.main_frame.as_deref()
+                                && Some(url) == self.main_url.as_deref()
+                            {
+                                self.main_served = true;
+                            }
                         }
                         Err(_) => {
                             self.failed = true;
@@ -190,7 +207,39 @@ impl<'a> DevTools<'a> {
                 }
             }
             "Network.loadingFailed" => self.failed = true,
-            "Page.loadEventFired" => self.loaded = true,
+            "Network.responseReceived" => {
+                let params = &message["params"];
+                if params["type"] == "Document"
+                    && params["frameId"].as_str() == self.main_frame.as_deref()
+                    && params["response"]["url"].as_str() == self.main_url.as_deref()
+                {
+                    ensure!(
+                        params["response"]["status"].as_f64() == Some(200.0),
+                        "main document response failed"
+                    );
+                    let loader = params["loaderId"]
+                        .as_str()
+                        .context("main document response has no loader")?;
+                    ensure!(
+                        self.responses.len() < 128,
+                        "too many main-document responses"
+                    );
+                    self.responses.insert(loader.to_owned());
+                }
+            }
+            "Page.lifecycleEvent" => {
+                let params = &message["params"];
+                if params["name"] == "load"
+                    && params["frameId"].as_str() == self.main_frame.as_deref()
+                    && let Some(loader) = params["loaderId"].as_str()
+                {
+                    ensure!(
+                        self.loaded.len() < 128,
+                        "too many main-frame readiness events"
+                    );
+                    self.loaded.insert(loader.to_owned());
+                }
+            }
             _ => (),
         }
         Ok(())
@@ -231,6 +280,13 @@ impl<'a> DevTools<'a> {
                 .into(),
         );
         self.call("Page.enable", json!({}))?;
+        self.main_frame = Some(
+            self.call("Page.getFrameTree", json!({}))?["frameTree"]["frame"]["id"]
+                .as_str()
+                .context("browser omitted main frame")?
+                .to_owned(),
+        );
+        self.call("Page.setLifecycleEventsEnabled", json!({"enabled":true}))?;
         self.call("Network.enable", json!({}))?;
         self.call(
             "Emulation.setScriptExecutionDisabled",
@@ -258,20 +314,43 @@ impl<'a> DevTools<'a> {
                 }
             })
             .collect::<String>();
-        self.loaded = false;
-        self.call(
-            "Page.navigate",
-            json!({"url":format!("{ORIGIN}/{encoded}")}),
-        )?;
-        while !self.loaded {
+        self.loaded.clear();
+        self.responses.clear();
+        self.main_served = false;
+        let url = format!("{ORIGIN}/{encoded}");
+        self.main_url = Some(url.clone());
+        let navigation = self.call("Page.navigate", json!({"url":url}))?;
+        ensure!(
+            navigation
+                .get("errorText")
+                .is_none_or(|error| error.as_str() == Some(""))
+                && navigation["isDownload"] != true
+                && navigation["frameId"].as_str() == self.main_frame.as_deref(),
+            "Chromium main-frame navigation failed"
+        );
+        let loader = navigation["loaderId"]
+            .as_str()
+            .context("navigation omitted loader identity")?;
+        while !self.loaded.contains(loader) || !self.responses.contains(loader) {
+            ensure!(
+                !self.failed && !self.policy.denied,
+                "render resource access was denied or failed"
+            );
             if let Some(message) = self.receive()? {
                 self.event(&message)?;
             }
         }
-        self.call(
+        ensure!(self.main_served, "main document was not served");
+        let fonts = self.call(
             "Runtime.evaluate",
             json!({"expression":"document.fonts.ready","awaitPromise":true,"returnByValue":true}),
         )?;
+        ensure!(
+            fonts.get("exceptionDetails").is_none()
+                && fonts["result"].is_object()
+                && fonts["result"]["subtype"] != "error",
+            "Chromium font readiness failed"
+        );
         ensure!(
             !self.failed && !self.policy.denied,
             "render resource access was denied or failed"

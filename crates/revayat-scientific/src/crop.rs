@@ -176,7 +176,16 @@ pub fn crop_dpi(images: &[ImagePlacement], clip: Rect, minimum: u32) -> Result<u
         let t = image.transform;
         let w = t[0].hypot(t[1]);
         let h = t[2].hypot(t[3]);
-        ensure!(w > 0. && h > 0., "image invalid placement dimensions");
+        ensure!(
+            w.is_finite() && h.is_finite() && w > 0. && h > 0.,
+            "image invalid placement dimensions"
+        );
+        let dot = (t[0] / w) * (t[2] / h) + (t[1] / w) * (t[3] / h);
+        // PDF real operands have f32 precision, even though transforms use f64.
+        ensure!(
+            dot.abs() <= 8. * f64::from(f32::EPSILON),
+            "unsupported sheared image placement; preserve original asset instead of downsampling"
+        );
         density = density
             .max(72. * f64::from(image.width) / w)
             .max(72. * f64::from(image.height) / h);
@@ -186,12 +195,7 @@ pub fn crop_dpi(images: &[ImagePlacement], clip: Rect, minimum: u32) -> Result<u
         "image invalid sampling density"
     );
     let dpi = density.ceil() as u32;
-    let w = ((clip[2] - clip[0]) * f64::from(dpi) / 72.).ceil() + 2.;
-    let h = ((clip[3] - clip[1]) * f64::from(dpi) / 72.).ceil() + 2.;
-    ensure!(
-        w * h <= 50_000_000.,
-        "crop exceeds 50 million pixels; preserve original asset instead of downsampling"
-    );
+    pdf::crop_pixel_bounds(clip, dpi)?;
     Ok(dpi)
 }
 #[derive(Parser)]
@@ -363,21 +367,6 @@ fn crop_document_with_renderer(
             names.insert(destination.to_string_lossy().to_lowercase()),
             "crop destination collision"
         );
-        if args.out.exists() {
-            for entry in fs::read_dir(&args.out)? {
-                let p = entry?.path();
-                ensure!(
-                    p == *destination
-                        || p.file_name().unwrap().to_string_lossy().to_lowercase()
-                            != destination
-                                .file_name()
-                                .unwrap()
-                                .to_string_lossy()
-                                .to_lowercase(),
-                    "case-insensitive crop destination collision"
-                );
-            }
-        }
     }
     fs::create_dir_all(&args.out)?;
     let work = tempfile::Builder::new()
@@ -412,7 +401,25 @@ pub fn cli(args: &[String]) -> Result<i32> {
     let a = Args::try_parse_from(
         std::iter::once("crop-source-figures".to_owned()).chain(args.iter().cloned()),
     )?;
-    let n = crop_document(&a)?;
+    let mut dimensions = Vec::new();
+    let n = crop_document_with_renderer(
+        &a,
+        pdf::AdmissionLimits::default(),
+        |_, _| Ok(()),
+        |source, geometry, page, dpi, clip, stage| {
+            let expected = pdf::render_region_stage(source, geometry, page, dpi, clip, stage)?;
+            let mut decoder = png::Decoder::new(std::io::BufReader::new(fs::File::open(stage)?));
+            let info = decoder.read_header_info()?;
+            dimensions.push((dpi, info.width, info.height));
+            Ok(expected)
+        },
+    )?;
     println!("crop-source-figures: published={n}");
+    for (index, (dpi, width, height)) in dimensions.into_iter().enumerate() {
+        eprintln!(
+            "crop-source-figures: crop={} dpi={dpi} width={width} height={height}",
+            index + 1
+        );
+    }
     Ok(0)
 }

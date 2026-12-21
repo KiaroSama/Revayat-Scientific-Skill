@@ -66,7 +66,25 @@ pub fn persian_windows_bounded(
     windows::token_windows(&words, &counts, min_letters, max_steps)
 }
 pub fn classify(windows: &[Vec<String>], extracted: &str, min_letters: usize) -> &'static str {
+    classify_bounded(windows, extracted, min_letters, 512 * 1024 * 1024)
+}
+pub fn classify_bounded(
+    windows: &[Vec<String>],
+    extracted: &str,
+    min_letters: usize,
+    mut budget: usize,
+) -> &'static str {
     let hay = fold(extracted);
+    let mut presence = std::collections::HashMap::new();
+    let mut contains = |needle: &str| -> Option<bool> {
+        if let Some(&present) = presence.get(needle) {
+            return Some(present);
+        }
+        budget = budget.checked_sub(hay.len().checked_add(needle.len())?)?;
+        let present = hay.contains(needle);
+        presence.insert(needle.to_owned(), present);
+        Some(present)
+    };
     if hay.is_empty() || windows.is_empty() {
         return "inconclusive";
     }
@@ -78,9 +96,18 @@ pub fn classify(windows: &[Vec<String>], extracted: &str, min_letters: usize) ->
         }
         let char_vis: String = logi.chars().rev().collect();
         let word_vis = acc.iter().rev().cloned().collect::<Vec<_>>().concat();
-        let in_log = hay.contains(&logi);
-        let in_vis = (char_vis != logi && hay.contains(&char_vis))
-            || (word_vis != logi && hay.contains(&word_vis));
+        let Some(in_log) = contains(&logi) else {
+            return "inconclusive";
+        };
+        let mut in_vis = false;
+        for variant in [&char_vis, &word_vis] {
+            if variant != &logi {
+                let Some(present) = contains(variant) else {
+                    return "inconclusive";
+                };
+                in_vis |= present;
+            }
+        }
         if in_log && !in_vis {
             logical += 1;
         } else if in_vis && !in_log {
@@ -96,6 +123,7 @@ pub fn classify(windows: &[Vec<String>], extracted: &str, min_letters: usize) ->
     }
 }
 #[derive(Parser)]
+#[command(group(clap::ArgGroup::new("evidence").required(true).args(["pdf", "extracted"])))]
 struct Args {
     pdf: Option<PathBuf>,
     #[arg(long)]

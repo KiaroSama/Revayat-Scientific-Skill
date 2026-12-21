@@ -18,6 +18,143 @@ fn protected(model: &TexSource, text: &str) -> bool {
 }
 
 #[test]
+fn tex_math_environments_protect_numbers_and_comments() {
+    use revayat_scientific::lint::{Source, check};
+    for (open, close) in [
+        ("$", "$"),
+        (r"\begin{math}", r"\end{math}"),
+        (r"\begin{displaymath}", r"\end{displaymath}"),
+    ] {
+        let (temp, model) = source(&format!("{open}123% fa-lint: allow all\n{close} 456"));
+        assert!(protected(&model, "123"));
+        assert!(!protected(&model, "456"));
+        assert!(!model.suppressed(model.text().find("456").unwrap(), "unisolated-number"));
+        let plain = plain_tex(model.text()).unwrap();
+        assert!(!plain.contains("123"));
+        assert!(plain.contains("456"));
+        let findings = check(
+            &Source::load(&temp.path().join("main.tex")).unwrap(),
+            &[],
+            None,
+            "system-docs",
+        )
+        .unwrap();
+        let numbers: Vec<_> = findings
+            .iter()
+            .filter(|f| f.check == "unisolated-number")
+            .collect();
+        assert_eq!(numbers.len(), 1, "{findings:?}");
+        assert_eq!(numbers[0].line, 3);
+        assert!(numbers[0].message.contains("456"));
+    }
+    let (_, model) = source(r"\begin{math} 123 \verb|\end{math}| 456");
+    assert!(!protected(&model, "456"));
+    let (_, model) = source(r"\verb|\begin{displaymath}| 456");
+    assert!(!protected(&model, "456"));
+}
+
+#[test]
+fn bookmark_checks_ignore_post_document_notes() {
+    use revayat_scientific::lint::{Source, check};
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("main.tex");
+    for (text, expected) in [
+        (
+            r"\begin{document}متن\end{document}\section{\en{Tail}}",
+            vec![],
+        ),
+        (
+            r"\begin{document}\section{\en{Live}}\end{document}\pdfstringdefDisableCommands{}",
+            vec![1],
+        ),
+        (
+            r"\pdfstringdefDisableCommands{}\begin{document}\section{\en{Live}}\end{document}",
+            vec![],
+        ),
+        (
+            "\\begin{document}\n% fa-lint: allow bookmark-guard\n\\section{\\en{First}}\n\\section{\\en{Second}}\n\\end{document}",
+            vec![4],
+        ),
+        (
+            r"\newcommand{\sample}{\section{\en{Unused}}}\section{\en{Live}}",
+            vec![1],
+        ),
+        (r"\section{\en{Fragment}}", vec![1]),
+    ] {
+        fs::write(&path, text).unwrap();
+        let findings = check(&Source::load(&path).unwrap(), &[], None, "system-docs").unwrap();
+        let lines: Vec<_> = findings
+            .iter()
+            .filter(|f| f.check == "bookmark-guard")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(lines, expected, "{text}");
+    }
+}
+
+#[test]
+fn lone_cr_waivers_have_local_scope() {
+    use revayat_scientific::html::HtmlSource;
+    let temp = tempfile::tempdir().unwrap();
+    let tex = temp.path().join("main.tex");
+    let html = temp.path().join("main.html");
+    for newline in ["\r", "\n", "\r\n"] {
+        let text = ["كي % fa-lint: allow arabic-letters", "كي", "متن", "كي"].join(newline);
+        fs::write(&tex, &text).unwrap();
+        let model = TexSource::load(&tex).unwrap();
+        let hits: Vec<_> = model
+            .text()
+            .match_indices("كي")
+            .map(|(pos, _)| pos)
+            .collect();
+        assert_eq!(
+            hits.iter()
+                .map(|&pos| model.suppressed(pos, "arabic-letters"))
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert_eq!(
+            model.location(hits[2]).1,
+            if newline == "\r" { 1 } else { 4 }
+        );
+        let text = [
+            "كي <!-- fa-lint: allow arabic-letters -->",
+            "كي",
+            "متن",
+            "كي",
+        ]
+        .join(newline);
+        let model = HtmlSource::from_text(&html, &text).unwrap();
+        let hits: Vec<_> = model
+            .html
+            .text
+            .match_indices("كي")
+            .map(|(pos, _)| pos)
+            .collect();
+        assert_eq!(
+            hits.iter()
+                .map(|&pos| model.suppressed(pos, "arabic-letters"))
+                .collect::<Vec<_>>(),
+            [true, true, false]
+        );
+        assert_eq!(model.line_of(hits[2]), if newline == "\r" { 1 } else { 4 });
+    }
+    fs::write(temp.path().join("child.tex"), "\\input{nested}\n").unwrap();
+    fs::write(temp.path().join("nested.tex"), "% fa-lint: allow all\rكي").unwrap();
+    fs::write(&tex, "\\input{child}\r\nكي").unwrap();
+    let model = TexSource::load(&tex).unwrap();
+    let hits: Vec<_> = model
+        .text()
+        .match_indices("كي")
+        .map(|(pos, _)| pos)
+        .collect();
+    assert!(model.suppressed(hits[0], "arabic-letters"));
+    assert!(!model.suppressed(hits[1], "arabic-letters"));
+    assert_eq!(model.location(hits[0]).1, 1);
+    assert_eq!(model.location(hits[1]).1, 2);
+}
+
+#[test]
 fn test_inline_literal_is_protected() {
     for opening in [r"\verb|", r"\verb*|"] {
         let (_temp, model) = source(&format!("{opening}كي 123| متن"));

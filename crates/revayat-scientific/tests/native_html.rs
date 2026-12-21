@@ -701,3 +701,8 @@ fn foreign_unquoted_attribute_slash_is_a_value_not_a_false_closer() {
         );
     }
 }
+
+#[path = "support/html_isolates.rs"]
+mod html_isolates;
+#[path = "support/style_only_mirror.rs"]
+mod style_only_mirror;

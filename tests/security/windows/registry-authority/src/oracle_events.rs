@@ -150,10 +150,12 @@ fn row_identity(row: &[&str]) -> io::Result<(String, &'static str)> {
     ))
 }
 fn hex(value: &str) -> Vec<u8> {
-    value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
+    let (pairs, trailing) = value.as_bytes().as_chunks::<2>();
+    assert!(
+        trailing.is_empty() && value.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "invalid oracle hexadecimal value"
+    );
+    pairs
         .iter()
         .map(|pair| {
             u8::from_str_radix(std::str::from_utf8(pair).expect("fixture ASCII"), 16)
@@ -184,7 +186,12 @@ fn assert_rows(source: &str, journal: &mut Journal) {
             }
             _ => panic!("unknown oracle case"),
         };
-        assert_eq!(actual, row[row.len() - 1] == "1", "{line}");
+        let expected = match row[row.len() - 1] {
+            "0" => false,
+            "1" => true,
+            _ => panic!("invalid oracle predicate value"),
+        };
+        assert_eq!(actual, expected, "{line}");
         count += 1;
         journal
             .observe(&row, count)
@@ -206,6 +213,47 @@ pub(crate) fn source_generated_oracle() {
 mod tests {
     use super::*;
     use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn oracle_rejects_invalid_expected_values() {
+        let source = crate::oracle::generate();
+        let wire = source
+            .lines()
+            .find(|line| line.starts_with("wire\t"))
+            .unwrap();
+        let (wire_fields, wire_hex) = wire.rsplit_once('\t').unwrap();
+        let index = source.lines().position(|line| line == wire).unwrap();
+        let first = source.lines().next().unwrap();
+        assert_eq!(first, "token\t0\t0\t0\t0");
+        for (original, replacement, count) in [
+            (wire, format!("{wire_fields}\t{wire_hex}a"), index),
+            (wire, format!("{wire_fields}\tgg{}", &wire_hex[2..]), index),
+            (first, "token\t0\t0\t0\t".into(), 0),
+            (first, "token\t0\t0\t0\t2".into(), 0),
+        ] {
+            let corrupted = source.replacen(original, &replacement, 1);
+            let mut journal = Journal::new(None).unwrap();
+            assert!(
+                catch_unwind(AssertUnwindSafe(|| assert_rows(&corrupted, &mut journal))).is_err()
+            );
+            assert_eq!(journal.count, count);
+        }
+        let fields: Vec<_> = wire_fields.split('\t').collect();
+        assert_eq!(
+            hex(wire_hex),
+            record(
+                fields[1],
+                fields[2].parse().unwrap(),
+                fields[3].parse().unwrap()
+            )
+            .unwrap()
+            .as_bytes()
+        );
+        let mut control = Journal::new(None).unwrap();
+        assert_rows(&source, &mut control);
+        assert_eq!(control.count, 41);
+        assert!(control.complete().is_ok());
+    }
 
     #[test]
     fn row_observations_follow_assertions_and_never_claim_owner_cleanup() {

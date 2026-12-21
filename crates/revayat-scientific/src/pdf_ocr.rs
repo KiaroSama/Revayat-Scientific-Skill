@@ -25,6 +25,10 @@ pub fn validate_text_layer(layer: &Document, width: f64, height: f64) -> Result<
     );
     let g = pdf::geometry(layer)?;
     ensure!(
+        g[0].rotation == 0 && g[0].mediabox == g[0].cropbox,
+        "OCR text layer rotation or crop cannot be mapped to source"
+    );
+    ensure!(
         (g[0].rect[2] - width).abs() <= 1. && (g[0].rect[3] - height).abs() <= 1.,
         "OCR text layer dimensions differ from source"
     );
@@ -137,7 +141,33 @@ pub fn ocr_with_tools(
     dpi: u32,
     timeout: u64,
     find: impl FnOnce() -> Result<PathBuf>,
-    mut execute: impl FnMut(&CommandSpec) -> Result<CommandOutput>,
+    execute: impl FnMut(&CommandSpec) -> Result<CommandOutput>,
+) -> Result<()> {
+    ocr_with_tools_rendered(
+        source,
+        destination,
+        language,
+        dpi,
+        timeout,
+        (find, execute),
+        |path, geometry, page, dpi, image| {
+            pdf::render_region_stage(path, geometry, page, dpi, geometry[page - 1].rect, image)?;
+            Ok(())
+        },
+    )
+}
+#[doc(hidden)]
+pub fn ocr_with_tools_rendered(
+    source: &Path,
+    destination: &Path,
+    language: &str,
+    dpi: u32,
+    timeout: u64,
+    (find, mut execute): (
+        impl FnOnce() -> Result<PathBuf>,
+        impl FnMut(&CommandSpec) -> Result<CommandOutput>,
+    ),
+    mut render: impl FnMut(&Path, &[pdf::PageGeometry], usize, u32, &Path) -> Result<()>,
 ) -> Result<()> {
     ensure!(
         language.len() <= 256
@@ -151,7 +181,7 @@ pub fn ocr_with_tools(
     );
     let destination = crate::publication::validate_destination(destination, &[source.to_owned()])?;
     let inputs = pdf::SourceSnapshot::capture(&[source.to_owned()])?;
-    let _ = inputs.open_pdf(source, true, pdf::AdmissionLimits::default())?;
+    let admitted = inputs.open_pdf(source, true, pdf::AdmissionLimits::default())?;
     let program = find()?;
     let mut spec = CommandSpec::new(program.as_os_str());
     spec.args = vec!["--list-langs".into()];
@@ -169,42 +199,48 @@ pub fn ocr_with_tools(
     let work = tempfile::Builder::new()
         .prefix(".revayat-ocr-")
         .tempdir_in(parent)?;
-    ocr_with_backend_bound(source, &destination, &inputs, |index, admitted| {
-        let id = pdf::page_ids(admitted)?[index];
-        let mut unrotated = admitted.clone();
-        unrotated
-            .get_object_mut(id)?
-            .as_dict_mut()?
-            .set("Rotate", 0);
-        let input = work.path().join("unrotated.pdf");
-        unrotated.save(&input)?;
-        let image = work.path().join("page.png");
-        pdf::render_page(&input, index + 1, dpi, &image)?;
-        let prefix = work.path().join("recognized");
-        let layer_path = prefix.with_extension("pdf");
-        if layer_path.exists() {
-            fs::remove_file(&layer_path)?;
-        }
-        let mut spec = CommandSpec::new(program.as_os_str());
-        spec.timeout = Duration::from_secs(timeout);
-        spec.args = vec![
-            image.as_os_str().to_owned(),
-            prefix.as_os_str().to_owned(),
-            "-l".into(),
-            language.into(),
-            "--dpi".into(),
-            dpi.to_string().into(),
-            "-c".into(),
-            "textonly_pdf=1".into(),
-            "pdf".into(),
-        ];
-        let result = execute(&spec)?;
-        ensure!(
-            result.success() && layer_path.is_file(),
-            "Tesseract did not produce fresh text-only PDF"
-        );
-        pdf::open_pdf(&layer_path, false)
-    })
+    let mut frozen = None;
+    ocr_with_backend_bound(
+        admitted,
+        &destination,
+        &inputs,
+        |index, admitted| {
+            if frozen.is_none() {
+                frozen = Some(pdf::FrozenPdf::normalized_for_ocr(
+                    source, admitted, &inputs,
+                )?);
+            }
+            let frozen = frozen.as_ref().context("OCR render source missing")?;
+            let image = work.path().join("page.png");
+            render(frozen.path(), frozen.geometry(), index + 1, dpi, &image)?;
+            let prefix = work.path().join("recognized");
+            let layer_path = prefix.with_extension("pdf");
+            if layer_path.exists() {
+                fs::remove_file(&layer_path)?;
+            }
+            let mut spec = CommandSpec::new(program.as_os_str());
+            spec.timeout = Duration::from_secs(timeout);
+            spec.args = vec![
+                image.as_os_str().to_owned(),
+                prefix.as_os_str().to_owned(),
+                "-l".into(),
+                language.into(),
+                "--dpi".into(),
+                dpi.to_string().into(),
+                "-c".into(),
+                "textonly_pdf=1".into(),
+                "pdf".into(),
+            ];
+            let result = execute(&spec)?;
+            ensure!(
+                result.success() && layer_path.is_file(),
+                "Tesseract did not produce fresh text-only PDF"
+            );
+            fs::remove_file(&image)?;
+            pdf::open_pdf(&layer_path, false)
+        },
+        |summary| eprintln!("{summary}"),
+    )
 }
 /// The backend seam is used by production and by adversarial-layer regressions;
 /// every layer is verified and the entire derivative is published exactly once.
@@ -213,35 +249,56 @@ pub fn ocr_with_backend(
     destination: &Path,
     backend: impl FnMut(usize, &Document) -> Result<Document>,
 ) -> Result<()> {
+    ocr_with_backend_observed(source, destination, backend, |summary| {
+        eprintln!("{summary}")
+    })
+}
+#[doc(hidden)]
+pub fn ocr_with_backend_observed(
+    source: &Path,
+    destination: &Path,
+    backend: impl FnMut(usize, &Document) -> Result<Document>,
+    report: impl FnOnce(&str),
+) -> Result<()> {
     let destination = crate::publication::validate_destination(destination, &[source.to_owned()])?;
     let inputs = pdf::SourceSnapshot::capture(&[source.to_owned()])?;
-    ocr_with_backend_bound(source, &destination, &inputs, backend)
+    let admitted = inputs.open_pdf(source, true, pdf::AdmissionLimits::default())?;
+    ocr_with_backend_bound(admitted, &destination, &inputs, backend, report)
 }
 fn ocr_with_backend_bound(
-    source: &Path,
+    mut doc: Document,
     destination: &Path,
     inputs: &pdf::SourceSnapshot,
     mut backend: impl FnMut(usize, &Document) -> Result<Document>,
+    report: impl FnOnce(&str),
 ) -> Result<()> {
-    let mut doc = inputs.open_pdf(source, true, pdf::AdmissionLimits::default())?;
     let expected = pdf::geometry(&doc)?;
-    let mut planned = 0;
-    let mut recognized = 0;
+    let page_order = pdf::page_ids(&doc)?;
+    let mut existing = Vec::new();
+    let mut recognized = Vec::new();
+    let mut empty = Vec::new();
     for (index, geometry) in expected.iter().enumerate() {
-        if !pdf::page_text(&doc, index + 1)?.trim().is_empty() {
+        if !pdf_content::logical(
+            &doc,
+            &pdf_content::parse_at(&doc, page_order[index], geometry)?,
+        )?
+        .trim()
+        .is_empty()
+        {
+            existing.push(index + 1);
             continue;
         }
-        planned += 1;
         let layer = backend(index, &doc)?;
         let crop = geometry.cropbox;
         if !validate_text_layer(&layer, crop[2] - crop[0], crop[3] - crop[1])? {
+            empty.push(index + 1);
             continue;
         }
         graft_text_layer(&mut doc, index, layer)?;
-        recognized += 1;
+        recognized.push(index + 1);
     }
     ensure!(
-        planned == 0 || recognized > 0,
+        empty.is_empty() || !recognized.is_empty(),
         "OCR recognized no text; no derivative published"
     );
     inputs.verify()?;
@@ -252,7 +309,11 @@ fn ocr_with_backend_bound(
         &expected,
         |_| Ok(()),
         |_, _| Ok(()),
-    )
+    )?;
+    report(&format!(
+        "OCR existing-text pages {existing:?}; recognized pages {recognized:?}; empty pages {empty:?}"
+    ));
+    Ok(())
 }
 
 /// Graft an already validated invisible layer without altering original streams.

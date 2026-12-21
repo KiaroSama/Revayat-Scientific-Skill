@@ -204,6 +204,48 @@ fn test_failed_rollback_retains_a_located_recovery_record_and_original() {
         assert!(Path::new(target["lock"].as_str().unwrap()).is_file());
     }
 }
+
+#[test]
+fn failed_install_exposes_safe_recovery_locator() -> Result<()> {
+    let f = Fixture::new();
+    f.old(&f.first, "owner");
+    let failure = f.observed(std::slice::from_ref(&f.first), true, |at, _| {
+        if matches!(at, B::BeforeStageActivate(0) | B::BeforeBackupRestore(0)) {
+            bail!("interrupted fixture");
+        }
+        Ok(())
+    }).unwrap_err();
+    let message = failure.to_string();
+    let locator = message.split_once("recovery journal relative to the first destination's parent: ")
+        .expect("retained journal needs an actionable locator").1;
+    assert!(!Path::new(locator).is_absolute());
+    assert!(!message.contains(f.root.to_str().unwrap()));
+    let journal = f.first.parent().unwrap().join(locator);
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(&journal)?)?;
+    assert_eq!(record["targets"][0]["destination"], f.first.to_str().unwrap());
+    assert_eq!(fs::read_to_string(f.lock(&f.first))?, journal.to_string_lossy());
+
+    let f = Fixture::new();
+    let failure = f.observed(std::slice::from_ref(&f.first), false, |at, _| {
+        if matches!(at, B::BeforeInitialJournal | B::BeforeStageCleanup(0)) {
+            bail!("early fixture interruption");
+        }
+        Ok(())
+    }).unwrap_err();
+    assert!(failure.to_string().contains("recovery journal was not established"));
+    assert!(f.journals().is_empty());
+
+    let f = Fixture::new();
+    let failure = f.observed(std::slice::from_ref(&f.first), false, |at, _| {
+        if at == B::BeforeActivate(0) {
+            bail!("ordinary fixture rollback");
+        }
+        Ok(())
+    }).unwrap_err();
+    assert_eq!(failure.to_string(), "ordinary fixture rollback");
+    assert!(f.journals().is_empty());
+    Ok(())
+}
 #[test]
 fn test_successful_batch_keeps_backups_outside_discovery() -> Result<()> {
     let f = Fixture::new();
@@ -366,25 +408,142 @@ fn test_new_destination_after_failure_is_not_deleted_to_force_rollback() {
     assert_eq!(d::snapshot(backup).unwrap(), old);
 }
 #[test]
+fn test_prepared_journal_cannot_overwrite_an_unowned_recovery_journal() -> Result<()> {
+    for scenario in ["replacement", "rewritten", "missing"] {
+        let f = Fixture::new();
+        let old = f.old(&f.first, "owner");
+        let displaced = f.root.join("original-recovery-journal");
+        let mut observed = None;
+        let result = f.observed(std::slice::from_ref(&f.first), true, |at, root| {
+            if at == B::BeforeJournal {
+                let journal = root.join("recovery.json");
+                let original = fs::read(&journal)?;
+                if scenario != "rewritten" {
+                    fs::rename(&journal, &displaced)?;
+                }
+                if scenario != "missing" {
+                    fs::write(&journal, b"another owner's journal")?;
+                }
+                observed = Some((journal, original));
+            }
+            Ok(())
+        });
+        let (journal, original) = observed.expect("existing journal boundary must execute");
+        if scenario == "missing" {
+            assert!(!journal.exists());
+        } else {
+            assert_eq!(fs::read(journal)?, b"another owner's journal");
+        }
+        if scenario != "rewritten" {
+            assert_eq!(fs::read(displaced)?, original);
+        }
+        f.assert_old(&f.first, &old);
+        assert!(f.lock(&f.first).is_file());
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("recovery journal was not established or cannot be verified"));
+    }
+    Ok(())
+}
+
+#[test]
+fn test_unowned_recovery_root_member_prevents_cleanup() -> Result<()> {
+    let f = Fixture::new();
+    let targets = [f.first.clone(), f.second.clone()];
+    let previous = [f.old(&f.first, "first"), f.old(&f.second, "second")];
+    let mut observed = None;
+    let result = f.observed(&targets, true, |at, _| {
+        if at == B::BeforeCleanup {
+            let journal = f.journals()[0].clone();
+            let original = fs::read(&journal)?;
+            let foreign = journal.with_file_name("foreign-sentinel");
+            fs::write(&foreign, b"foreign bytes")?;
+            observed = Some((journal, original, foreign));
+        }
+        Ok(())
+    });
+    let (journal, original, foreign) = observed.expect("cleanup boundary must execute");
+    assert_eq!(fs::read(foreign)?, b"foreign bytes");
+    assert_eq!(fs::read(journal)?, original);
+    for (target, old) in targets.iter().zip(&previous) {
+        f.assert_old(target, old);
+        assert!(f.lock(target).is_file());
+    }
+    assert!(result.is_err());
+    Ok(())
+}
+
+#[test]
+fn test_late_foreign_new_destination_retains_full_rollback_evidence() -> Result<()> {
+    let f = Fixture::new();
+    let targets = [f.first.clone(), f.second.clone()];
+    let old = f.old(&f.first, "first");
+    let mut first_stage = None;
+    let mut evidence = None;
+    let result = f.observed(&targets, true, |at, stage| {
+        match at {
+            B::BeforeActivate(0) => bail!("forced abort before activation"),
+            B::BeforeStageCleanup(0) => first_stage = Some(stage.to_owned()),
+            B::BeforeStageCleanup(1) => {
+                let journal = f.journals()[0].clone();
+                let original = fs::read(&journal)?;
+                fs::create_dir(&f.second)?;
+                fs::write(f.second.join("outside-writer"), b"concurrent contents")?;
+                evidence = Some((journal, original, stage.to_owned()));
+            }
+            _ => {}
+        }
+        Ok(())
+    });
+    let (journal, original, second_stage) = evidence.expect("late cleanup boundary must execute");
+    f.assert_old(&f.first, &old);
+    assert_eq!(fs::read(f.second.join("outside-writer"))?, b"concurrent contents");
+    assert_eq!(fs::read(journal)?, original);
+    assert!(first_stage.unwrap().is_dir());
+    assert!(second_stage.is_dir());
+    assert!(targets.iter().all(|target| f.lock(target).is_file()));
+    assert!(result.is_err());
+    Ok(())
+}
+
+#[test]
 fn test_journal_write_failure_preserves_old_installation() {
     for failure in [B::BeforeInitialJournal, B::BeforeJournal] {
         let f = Fixture::new();
         f.old(&f.first, "owner");
         let old = d::snapshot(&f.first).unwrap();
         let mut reached = false;
+        let mut foreign = None;
         let result = f.observed(std::slice::from_ref(&f.first), true, |at, path| {
             if at == failure {
                 reached = true;
-                fs::create_dir(path.join(if at == B::BeforeInitialJournal {
+                let directory = path.join(if at == B::BeforeInitialJournal {
                     "recovery.json"
                 } else {
                     "prepared.json"
-                }))?;
+                });
+                fs::create_dir(&directory)?;
+                fs::write(directory.join("sentinel"), b"foreign contents")?;
+                foreign = Some(directory);
             }
             Ok(())
         });
         assert!(reached);
         assert!(result.is_err());
+        assert_eq!(d::snapshot(&f.first).unwrap(), old);
+        assert_eq!(fs::read(foreign.unwrap().join("sentinel")).unwrap(), b"foreign contents");
+        assert!(f.lock(&f.first).is_file());
+    }
+    for failure in [B::BeforeInitialJournal, B::BeforeJournal] {
+        let f = Fixture::new();
+        f.old(&f.first, "owner");
+        let old = d::snapshot(&f.first).unwrap();
+        let result = f.observed(std::slice::from_ref(&f.first), true, |at, _| {
+            if at == failure {
+                bail!("controlled journal failure");
+            }
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("controlled journal failure"));
         assert_eq!(d::snapshot(&f.first).unwrap(), old);
         assert_no_install_artifacts(&f);
     }

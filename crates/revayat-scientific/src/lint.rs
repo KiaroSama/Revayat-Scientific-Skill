@@ -8,6 +8,8 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use clap::Parser;
+#[path = "lint_style_only_mirror.rs"]
+mod style_only_mirror;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,7 +18,13 @@ use std::{
 };
 #[path = "lint_bidi.rs"]
 mod bidi;
-const FA: &str = "\\u{0600}-\\u{06ff}\\u{fb50}-\\u{fdff}\\u{fe70}-\\u{feff}";
+#[path = "lint_bookmarks.rs"]
+mod bookmarks;
+#[path = "lint_english_suffix.rs"]
+mod english_suffix;
+#[path = "lint_overlaps.rs"]
+mod overlaps;
+const FA: &str = r"[\u{0600}-\u{06ff}\u{fb50}-\u{fdff}\u{fe70}-\u{feff}]&&[\p{L}\p{M}\p{Nd}]";
 const VERBS: &str = "میشود میشوند میشد میکند میکنند میکنید میکنم میکرد میتوان میتواند میتوانند میتوانید میدهد میدهند میگیرد میگیرند میباشد میباشند میگردد میرود میآید میسازد میخواهد میگوید میداند میآورد میماند میافتد میپردازد میکنیم میدانیم نمیشود نمیشوند نمیکند نمیکنند نمیتوان نمیتواند نمیدهد نمیباشد نمیگردد نمیآید";
 const HEADS: &str = "خوشه|خوشه‌های|سرویس‌های|بسته‌های|بستهٔ|مخزن|مخازن|گره‌های|نیازمندی‌های|جریان‌های|دیوارهای|بلوک|بلوک‌های";
 const STOPWORDS: &str = "pt em ex cm mm bp dd cc sp true htbp htb hbp tbp here center left right linewidth textwidth columnwidth paperwidth paperheight figure table tabular longtable itemize enumerate description quote quotation flushleft flushright small footnotesize scriptsize tiny large Large LARGE huge Huge normalsize single frame framesep fontsize baselinestretch numbers none width height scale angle keepaspectratio page trim clip";
@@ -162,14 +170,17 @@ pub struct Finding {
     pub excerpt: String,
     pub path: PathBuf,
 }
-fn fa(c: char) -> bool {
-    ('\u{0600}'..='\u{06ff}').contains(&c)
-        || ('\u{fb50}'..='\u{fdff}').contains(&c)
-        || ('\u{fe70}'..='\u{feff}').contains(&c)
+fn adjacent_fa(mut chars: impl Iterator<Item = char>) -> bool {
+    static WORD: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(&format!("[{FA}]")).expect("valid Persian word character class")
+    });
+    chars
+        .find(|c| !matches!(c, '\u{200c}' | '\u{200d}'))
+        .is_some_and(|c| WORD.is_match(c.encode_utf8(&mut [0; 4])))
 }
 fn boundaries(text: &str, start: usize, end: usize, before: bool, after: bool) -> bool {
-    (!before || !text[..start].chars().next_back().is_some_and(fa))
-        && (!after || !text[end..].chars().next().is_some_and(fa))
+    (!before || !adjacent_fa(text[..start].chars().rev()))
+        && (!after || !adjacent_fa(text[end..].chars()))
 }
 pub fn fa_pattern(word: &str) -> String {
     word.split(['\u{200c}', ' '])
@@ -307,20 +318,24 @@ pub fn check(
     }
     let mut pairs = pairs.to_vec();
     pairs.sort_by_key(|r| std::cmp::Reverse(r.1.chars().count()));
-    let mut consumed = Vec::new();
+    let mut consumed = BTreeMap::new();
     for (en, term, scope) in &pairs {
         for (start, end, pos, token) in prose_hits(&fa_pattern(term))? {
             if !boundaries(&prose, start, end, true, true)
-                || consumed.iter().any(|&(a, b)| a < end && start < b)
+                || !overlaps::accept(&mut consumed, start, end)
             {
                 continue;
             }
-            consumed.push((start, end));
+            let advice = if scope == "job" {
+                "use the approved English output from terms.tsv in an LTR isolate".to_owned()
+            } else {
+                format!("keep {en:?} in an LTR isolate")
+            };
             add(
                 "error",
                 "forbidden-fa",
                 pos,
-                format!("{token:?} is a calque of {en:?} ({scope}); keep {en:?} in an LTR isolate"),
+                format!("{token:?} is a calque of {en:?} ({scope}); {advice}"),
             );
         }
     }
@@ -338,10 +353,8 @@ pub fn check(
             }
         }
     }
-    for (pos, token) in live_hits(r"(?:\}|</span>|</bdi>|[A-Za-z])ی")? {
-        if boundaries(structural, pos, pos + token.len(), false, true) {
-            add("error","fa-morphology",pos,"Persian suffix ی attached to an English token; do not add ezafe. Plurals are ها after the isolate".into());
-        }
+    for pos in english_suffix::positions(src, structural)? {
+        add("error","fa-morphology",pos,"Persian suffix ی attached to an English token; do not add ezafe. Plurals are ها after the isolate".into());
     }
     let english_tokens = Regex::new("[A-Za-z]+")?;
     for isolate in src.isolates() {
@@ -494,7 +507,7 @@ pub fn check(
                     "no white-space: pre-wrap on pre; long code lines are clipped on paper".into(),
                 );
             }
-            for (pos, _) in live_hits(r"scaleX\(\s*-1\s*\)")? {
+            for pos in style_only_mirror::positions(&s.html)? {
                 add(
                     "error",
                     "mirrored-image",
@@ -514,7 +527,7 @@ pub fn check(
             }
         }
         Source::Tex(s) => {
-            for env in ["verbatim", "Verbatim", "lstlisting"] {
+            for env in ["verbatim", "verbatim*", "Verbatim", "lstlisting", "minted"] {
                 for (pos, _) in live_hits(&format!(r"\\begin\{{{}\}}", regex::escape(env)))? {
                     if !s.in_direction_scope(pos, &["latin"]) {
                         add(
@@ -528,13 +541,8 @@ pub fn check(
                     }
                 }
             }
-            if let Some(m) = Regex::new(
-                r"\\(?:section|subsection|subsubsection|chapter|caption)\*?\{[^}]*\\(?:lr|en)\b",
-            )?
-            .find(structural)
-                && !Regex::new(r"\\pdfstringdefDisableCommands\b")?.is_match(structural)
-            {
-                add("warn","bookmark-guard",m.start(),"\\lr/\\en used in a heading or caption without \\pdfstringdefDisableCommands; hyperref bookmarks will break".into());
+            for pos in bookmarks::unguarded_headings(s)? {
+                add("warn","bookmark-guard",pos,"\\lr/\\en used in a heading or caption without \\pdfstringdefDisableCommands; hyperref bookmarks will break".into());
             }
             for (pos, _) in src.image_references() {
                 if !s.in_direction_scope(pos, &["LTR", "latin", "LR"]) {
@@ -550,7 +558,13 @@ pub fn check(
         .canonicalize()?;
     let mut found = Vec::new();
     let full_page_raster = Regex::new(r"(?i)^(?:srcpage|page)-\d+\.(?:png|jpe?g|webp)$")?;
-    for (pos, reference) in src.image_references() {
+    for (index, (pos, reference)) in src.image_references().into_iter().enumerate() {
+        if matches!(src, Source::Html(_))
+            && let Err(message) = check_figure_reference(&reference, index + 1)
+        {
+            add("error", "inline-figure", pos, message.to_string());
+            continue;
+        }
         let mut name = Path::new(&reference)
             .file_name()
             .unwrap_or_default()
@@ -589,6 +603,18 @@ pub fn check(
         }
     }
     Ok(out)
+}
+pub(crate) fn check_figure_reference(reference: &str, index: usize) -> Result<()> {
+    if reference
+        .trim_start()
+        .get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+    {
+        bail!(
+            "embedded figure {index}: save this image as a separate local file, add it to the manifest and review it before delivery"
+        );
+    }
+    Ok(())
 }
 pub fn resolve_asset(root: &Path, reference: &str) -> Result<PathBuf> {
     if reference.starts_with("//") || url::Url::parse(reference).is_ok() {

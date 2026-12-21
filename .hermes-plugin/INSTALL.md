@@ -14,10 +14,13 @@ hermes plugins enable revayat-scientific
 
 In a new session, run `skills_list` and open
 `revayat-scientific:revayat-scientific` with `skill_view`. Confirm it can
-read `references/pdf-output.md` relative to the skill. Select the
-matching signed executable from the release archive. Keep it beside its
-platform companion and supply the executable's full path when starting
-the translation.
+read `references/pdf-output.md` relative to the skill. Verify the signed
+archive for your system and architecture. It contains one executable,
+`bin/revayat-scientific` on Linux or `bin/revayat-scientific.exe` on Windows.
+Keep the skill and its resources in the extracted tree and supply the
+executable's full path when starting the translation. For a standalone
+upgrade, extract the verified archive into a fresh folder, check
+`--version` and run the installer with `--force`.
 
 For a project-local standalone install, extract the signed native
 archive and run `revayat-scientific install --agent hermes --scope project

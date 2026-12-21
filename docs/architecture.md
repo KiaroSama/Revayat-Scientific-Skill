@@ -8,9 +8,9 @@ Revayat ships one Rust program per target alongside the skill, templates and ref
 | --- | --- |
 | `source`, `tex`, `html`, `html_scopes` | Bounded source closure, original source locations, literal regions and scoped prose |
 | `ledger`, `terms`, `lint` | Exact ledger contracts, source-located terminology and Persian/document rules |
-| `identity`, `publication` | Counted byte fingerprints, native file identity, protected destinations and recoverable publication |
-| `docx`, `docx_package`, `docx_features` | Bounded OOXML/OPC inventory, creation, targeted edits and untouched-member checks |
-| `pdf`, `pdf_forms`, `pdf_outlines`, `pdf_ocr` | Native PDF admission and transformations, precise supported targets and optional OCR |
+| `identity`, [`publication`](../crates/revayat-scientific/src/publication.rs) | Counted byte fingerprints, native file identity, protected destinations and recoverable publication |
+| [`docx`](../crates/revayat-scientific/src/docx.rs), [`docx_create`](../crates/revayat-scientific/src/docx_create.rs) | Bounded OOXML/OPC inventory, creation, targeted edits and untouched-member checks |
+| `pdf`, `pdf_forms`, [`pdf_navigation`](../crates/revayat-scientific/src/pdf_navigation.rs), `pdf_ocr` | Native PDF admission and transformations, precise supported targets and optional OCR |
 | `images`, `fonts` | Figure preparation, exact-asset reviews and complete licensed font bundles |
 | `runtime`, `build`, `render`, `tex_container` | Owned process trees, deadlines, browser resource policy, isolated TeX and verified delivery |
 | `windows_security` and `registry-authority` | Native Windows job/token/ACL/registry containment evidence |

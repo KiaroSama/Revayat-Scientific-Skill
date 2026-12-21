@@ -55,6 +55,14 @@ impl std::fmt::Display for RecoveryFailures {
         formatter.write_str("secondary recovery failures retained")
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct PendingRecovery(pub(crate) &'static str);
+impl std::fmt::Display for PendingRecovery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
 pub fn retain_recovery(
     primary: Option<anyhow::Error>,
     secondary: Vec<anyhow::Error>,

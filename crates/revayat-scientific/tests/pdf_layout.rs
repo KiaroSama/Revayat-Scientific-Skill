@@ -120,6 +120,51 @@ fn comparison_chain_is_not_mirrored_or_reversed() {
 mod common;
 use lopdf::{Object, content::Content, dictionary};
 use std::fs;
+
+#[test]
+fn actualtext_preserves_pdfdocencoding() {
+    let persian = "مقدار −2.5";
+    let mut utf8 = vec![0xef, 0xbb, 0xbf];
+    utf8.extend_from_slice(persian.as_bytes());
+    let cases = [
+        (
+            Object::string_literal(b"x = \x8a2.5 kg".to_vec()),
+            Some("x = −2.5 kg"),
+        ),
+        (lopdf::text_string(persian), Some(persian)),
+        (Object::string_literal(utf8), Some(persian)),
+        (Object::string_literal(vec![0xfe, 0xff, 0x00]), None),
+        (Object::string_literal(vec![0xef, 0xbb, 0xbf, 0xff]), None),
+    ];
+    for (value, expected) in cases {
+        let f = authored_pdf("x = 2.5 kg", true, 0);
+        let mut d = revayat_scientific::pdf::open_pdf(&f.source, false).unwrap();
+        let page = common::pages(&d)[0];
+        let mut content = Content::decode(&d.get_page_content(page)).unwrap();
+        let bdc = content
+            .operations
+            .iter_mut()
+            .find(|op| op.operator == "BDC")
+            .unwrap();
+        bdc.operands[1]
+            .as_dict_mut()
+            .unwrap()
+            .set("ActualText", value);
+        d.change_page_content(page, content.encode().unwrap())
+            .unwrap();
+        f.save(d);
+        let result = revayat_scientific::pdf::pdf_text(&f.source);
+        if let Some(expected) = expected {
+            assert_eq!(result.unwrap().trim(), expected);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    assert_eq!(
+        revayat_scientific::pdf_forms::text(&Object::Name(b"On".to_vec())).unwrap(),
+        "On"
+    );
+}
 fn authored_pdf(text: &str, actual: bool, rotation: i64) -> common::Fixture {
     let f = common::Fixture::new();
     let mut doc = common::blank();

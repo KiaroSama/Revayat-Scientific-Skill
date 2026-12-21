@@ -19,6 +19,14 @@ use plain::plain_tex_with_ranges;
 pub const MAX_FILES: usize = 128;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MATH_ENVIRONMENTS: [&str; 6] = [
+    "equation",
+    "equation*",
+    "align",
+    "align*",
+    "displaymath",
+    "math",
+];
 
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub enum RegionKind {
@@ -125,6 +133,8 @@ pub struct Snapshot {
     #[serde(skip)]
     newlines: Vec<u32>,
     #[serde(skip)]
+    physical_newlines: Vec<u32>,
+    #[serde(skip)]
     blank_line_breaks: Vec<u32>,
     #[serde(skip)]
     definition_ranges: Option<Vec<(usize, usize)>>,
@@ -177,10 +187,12 @@ impl Snapshot {
         if blank && line_start < text.len() {
             blank_line_breaks.push(text.len() as u32);
         }
+        let physical_newlines = crate::source::query::physical_newlines(&text);
         Ok(Self {
             path,
             text,
             newlines,
+            physical_newlines,
             blank_line_breaks,
             definition_ranges: None,
             definition_starts: None,
@@ -192,7 +204,7 @@ impl Snapshot {
         })
     }
 
-    fn line(&self, position: i128) -> usize {
+    fn line(&self, position: i128, physical: bool) -> usize {
         let length = self.text.len() as i128;
         let clamped = if position < 0 {
             (length + position).max(0)
@@ -202,8 +214,12 @@ impl Snapshot {
         if clamped == 0 {
             return 1;
         }
-        crate::source::query::partition_index(&self.newlines, |n| *n as usize, clamped as usize - 1)
-            + 1
+        let newlines = if physical {
+            &self.physical_newlines
+        } else {
+            &self.newlines
+        };
+        crate::source::query::partition_index(newlines, |n| *n as usize, clamped as usize - 1) + 1
     }
 
     /// Bytes used by the public newline index; paragraph metadata is separate.
@@ -231,6 +247,14 @@ pub struct SourceClosure {
 
 impl SourceClosure {
     pub fn location(&self, offset: isize) -> (PathBuf, usize) {
+        self.location_with(offset, false)
+    }
+
+    pub(crate) fn waiver_location(&self, offset: isize) -> (PathBuf, usize) {
+        self.location_with(offset, true)
+    }
+
+    fn location_with(&self, offset: isize, physical: bool) -> (PathBuf, usize) {
         if self.segments.is_empty() {
             return (self.sources.first().cloned().unwrap_or_default(), 1);
         }
@@ -248,7 +272,7 @@ impl SourceClosure {
         let position = segment.original_offset as i128 + offset as i128 - segment.start as i128;
         (
             segment.snapshot.path.clone(),
-            segment.snapshot.line(position),
+            segment.snapshot.line(position, physical),
         )
     }
 }
@@ -294,4 +318,72 @@ pub fn balanced_argument(text: &str, open: usize) -> Result<usize> {
         pos += text[pos..].chars().next().unwrap().len_utf8();
     }
     bail!("unbalanced TeX prose argument")
+}
+
+impl SourceClosure {
+    /// Keep the original sorted JSON keys and repeated snapshots. A referenced
+    /// snapshot table would need a separate, versioned output format.
+    pub fn bounded_json(&self, limit: usize) -> Result<Vec<u8>> {
+        use std::io::{self, Write};
+        struct Buffer {
+            bytes: Vec<u8>,
+            limit: usize,
+        }
+        impl Write for Buffer {
+            fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+                if chunk.len() > self.limit - self.bytes.len() {
+                    return Err(io::Error::other("source-closure JSON exceeds output limit"));
+                }
+                if self.bytes.len() + chunk.len() > self.bytes.capacity() {
+                    let capacity = self
+                        .bytes
+                        .capacity()
+                        .saturating_mul(2)
+                        .max(4096)
+                        .max(self.bytes.len() + chunk.len())
+                        .min(self.limit);
+                    self.bytes
+                        .try_reserve_exact(capacity - self.bytes.len())
+                        .map_err(io::Error::other)?;
+                }
+                self.bytes.extend_from_slice(chunk);
+                Ok(chunk.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        #[derive(Serialize)]
+        struct Entry<'a> {
+            original_offset: usize,
+            snapshot: &'a Snapshot,
+            start: usize,
+        }
+        #[derive(Serialize)]
+        struct Output<'a> {
+            segments: Vec<Entry<'a>>,
+            sources: &'a [PathBuf],
+            text: &'a str,
+        }
+        let mut out = Buffer {
+            bytes: Vec::new(),
+            limit,
+        };
+        let view = Output {
+            segments: self
+                .segments
+                .iter()
+                .map(|s| Entry {
+                    original_offset: s.original_offset,
+                    snapshot: &s.snapshot,
+                    start: s.start,
+                })
+                .collect(),
+            sources: &self.sources,
+            text: &self.text,
+        };
+        serde_json::to_writer_pretty(&mut out, &view)?;
+        out.write_all(b"\n")?;
+        Ok(out.bytes)
+    }
 }

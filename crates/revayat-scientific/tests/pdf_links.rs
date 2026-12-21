@@ -5,6 +5,60 @@ use lopdf::{Object, dictionary};
 use revayat_scientific::{pdf as p, pdf_navigation as n};
 use serde_json::json;
 use std::fs;
+
+#[test]
+fn merge_refuses_lost_relative_uri_base() {
+    let x = Fixture::new();
+    let extra = x.temp.path().join("extra.pdf");
+    let make = |base: &str, uri: &str, bookmark: bool| {
+        let mut d = document(1);
+        d.catalog_mut()
+            .unwrap()
+            .set("URI", dictionary! {"Base"=>Object::string_literal(base)});
+        let action = dictionary! {"S"=>"URI", "URI"=>Object::string_literal(uri), "IsMap"=>true};
+        if bookmark {
+            let first = outline(&mut d, "Fit", vec![]);
+            let child = d
+                .get_dictionary(first)
+                .unwrap()
+                .get(b"First")
+                .unwrap()
+                .as_reference()
+                .unwrap();
+            d.get_dictionary_mut(child).unwrap().set("A", action);
+        } else {
+            let page = pages(&d)[0];
+            let annot = d.add_object(dictionary! {"Type"=>"Annot", "Subtype"=>"Link", "Rect"=>vec![10.into(),10.into(),20.into(),20.into()], "A"=>action});
+            append_annot(&mut d, page, annot);
+        }
+        d
+    };
+    for bookmark in [false, true] {
+        x.save(make("https://example.invalid/a/", "paper?q=1", bookmark));
+        if bookmark {
+            document(1).save(&extra).unwrap();
+        } else {
+            make("https://example.invalid/b/", "paper?q=1", false)
+                .save(&extra)
+                .unwrap();
+        }
+        x.previous();
+        assert!(
+            p::merge_pdfs(&[x.source.clone(), extra.clone()], &x.output)
+                .unwrap_err()
+                .to_string()
+                .contains("URI")
+        );
+        x.preserved();
+    }
+    let uri = "https://example.invalid/paper?q=1&v=2";
+    let d = make("https://example.invalid/a/", uri, false);
+    let expected = n::links(&d, 0, 0, 0).unwrap();
+    x.save(d);
+    p::merge_pdfs(&[x.source.clone(), extra], &x.output).unwrap();
+    let output = p::open_pdf(&x.output, false).unwrap();
+    assert_eq!(n::links(&output, 0, 1, 0).unwrap(), expected);
+}
 fn preserved_refusals(x: &Fixture, first: usize, last: usize, category: &str) {
     let source = fs::read(&x.source).unwrap();
     for merge in [false, true] {

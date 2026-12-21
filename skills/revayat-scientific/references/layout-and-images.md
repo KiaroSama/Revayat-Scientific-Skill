@@ -83,11 +83,17 @@ When raster cropping is necessary, the crop helper accepts a minimum density:
 ```
 
 `--dpi` defaults to 300. The helper raises sampling to retain higher embedded-image
-density in the crop; it reports the chosen DPI and dimensions. This prevents a
-fixed low-resolution render from becoming the new master. It remains a rasterized
-derivative, not a lossless copy or an image-enhancement model. Vector line art may
-need a higher selected minimum. Oversized crops fail rather than silently reducing
-quality; extract an original/vector asset or make a smaller faithful crop instead.
+density in the crop. This prevents a fixed low-resolution render from becoming
+the new master. It remains a rasterized derivative with the detail available at
+the chosen sampling density. Vector line art may need a higher selected minimum.
+Oversized crops fail before downsampling. Extract an original or vector asset or
+make a smaller faithful crop instead.
+
+After publishing the batch, the CLI prints `crop-source-figures: published=N` to
+stdout. Each crop gets a line on stderr with its one-based `crop` index, chosen
+`dpi`, and exact PNG `width` and `height` in pixels. The order is PDF page number,
+then map row within each page, followed by the cover and author crops if requested.
+The lines omit all filenames and paths.
 
 Crop uses the shared bounded read-only PDF admission: at most 512 MiB,
 10000 pages and 200000 objects, with encrypted and parser-repaired inputs refused.
@@ -101,8 +107,9 @@ reviewed coordinates: a CSV/TSV header `figure_id,pdf_page,x0,y0,x1,y1` defines 
 rectangles in the normalized displayed page coordinate system, in PDF points.
 The helper reports ambiguity instead of choosing the largest candidate.
 
-Figure preparation requires Pillow. It checks the whole destination plan and stages
-all conversions before publication. Non-PNG originals remain in place; an in-place
+Run `revayat-scientific figures PATH` to prepare figures with the native Rust decoder.
+The command checks all destinations and stages each conversion before it publishes
+the batch. It keeps non-PNG originals in place. An in-place
 PNG conversion preserves a byte-exact `.orig`. Existing conflicting originals or
 case/name collisions fail without replacement. Single-frame supported 8-bit images
 retain compatible ICC/DPI metadata and displayed EXIF orientation. Unsupported

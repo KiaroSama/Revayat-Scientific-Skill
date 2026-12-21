@@ -155,3 +155,26 @@ fn test_oversized_and_malformed_csv_fail_before_any_bans() {
         assert!(brief(&text).is_err());
     }
 }
+
+#[test]
+fn ledger_accepts_comment_after_blank_record() {
+    for lf in ["\n", "\r\n"] {
+        let rows = [
+            "\u{feff}",
+            "# header",
+            "source\toutput",
+            "alpha\tfirst",
+            "",
+            "# comment",
+            "\"#literal\"\tsecond",
+        ];
+        let data = rows.join(lf);
+        let records = ledger_records(&data, &["source", "output"]).unwrap();
+        assert_eq!(
+            records.iter().map(|r| r.ledger_line).collect::<Vec<_>>(),
+            [4, 7]
+        );
+        assert_eq!(records[1].get("source"), "#literal");
+        assert!(ledger_records(&(data + lf + "bad"), &["source", "output"]).is_err());
+    }
+}

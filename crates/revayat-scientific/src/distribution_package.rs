@@ -109,25 +109,40 @@ fn package_payload(
     }
     stage.as_file_mut().flush()?;
     stage.as_file().sync_all()?;
-    observe(PackageBoundary::Staged, stage.path())?;
-    payload.verify()?;
-    publish_archive(
-        stage.path(),
-        &output,
-        &protected,
-        &payload,
-        |boundary, path| {
-            observe(boundary, path)?;
-            if matches!(
-                boundary,
-                PackageBoundary::BeforePublish
-                    | PackageBoundary::Publication(crate::publication::Boundary::BeforeReplace)
-            ) {
-                protected_location(path, repository, source, false)?;
-            }
-            Ok(())
-        },
-    )
+    let identity = crate::identity::object_id(stage.as_file())?;
+    let result = (|| {
+        observe(PackageBoundary::Staged, stage.path())?;
+        payload.verify()?;
+        publish_archive(
+            stage.path(),
+            &output,
+            &protected,
+            &payload,
+            |boundary, path| {
+                observe(boundary, path)?;
+                if matches!(
+                    boundary,
+                    PackageBoundary::BeforePublish
+                        | PackageBoundary::Publication(crate::publication::Boundary::BeforeReplace)
+                ) {
+                    protected_location(path, repository, source, false)?;
+                }
+                Ok(())
+            },
+        )
+    })();
+    let known = crate::identity::is_link(stage.path()).is_ok_and(|linked| !linked)
+        && crate::identity::path_object_id(stage.path()).is_ok_and(|current| current == identity);
+    if !known
+        || result.as_ref().is_err_and(|error| {
+            error
+                .downcast_ref::<crate::publication::PendingRecovery>()
+                .is_some()
+        })
+    {
+        stage.disable_cleanup(true);
+    }
+    result
 }
 fn publish_archive(
     stage: &Path,

@@ -1,11 +1,20 @@
 //! Atomic native grid and embedded-image extraction reports.
-use crate::pdf_content::{artwork, decoded, parse_page};
-use crate::{pdf, publication};
-use anyhow::{Result, bail, ensure};
+use crate::pdf_content::{decoded, parse_at};
+use crate::{
+    pdf,
+    pdf_images_advanced::{self as advanced, image_key},
+    publication,
+};
+use anyhow::{Result, ensure};
 use lopdf::{Object, Stream};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 #[path = "pdf_image_soft_mask.rs"]
 mod soft_mask;
@@ -22,9 +31,13 @@ pub fn extract_tables_observed(
     observer(pdf::PdfBoundary::SourceCaptured, source)?;
     let doc = inputs.open_pdf(source, false, pdf::AdmissionLimits::default())?;
     let mut pages = Vec::new();
-    for (index, id) in pdf::page_ids(&doc)?.into_iter().enumerate() {
+    for (index, (id, g)) in pdf::page_ids(&doc)?
+        .into_iter()
+        .zip(pdf::geometry(&doc)?)
+        .enumerate()
+    {
         observer(pdf::PdfBoundary::TableDiscovery, source)?;
-        let p = parse_page(&doc, id)?;
+        let p = parse_at(&doc, id, &g)?;
         // Read the grid in its writing orientation, not in stored PDF axes or
         // page rotation alone. An upright counter-rotated table stays upright.
         let grid = p.lines.iter().flat_map(|(a, b)| [a, b]).fold(
@@ -83,12 +96,15 @@ pub fn extract_tables_observed(
         if xs.len() >= 2 && ys.len() >= 2 {
             observer(pdf::PdfBoundary::TableCells, source)?;
             let mut cells = vec![vec![String::new(); xs.len() - 1]; ys.len() - 1];
-            for span in p.texts {
+            for span in p.glyphs {
                 let [x, y] = project([span.x, span.y]);
                 if let (Some(row), Some(col)) = (
                     ys.windows(2).position(|v| y >= v[0] && y <= v[1]),
                     xs.windows(2).position(|v| x >= v[0] && x < v[1]),
                 ) {
+                    if !span.actual && span.text == " " && x + span.advance >= xs[col + 1] {
+                        continue;
+                    }
                     cells[row][col].push_str(&span.text);
                 }
             }
@@ -122,32 +138,55 @@ pub fn extract_tables_observed(
         observer,
     )
 }
-fn image_bytes(stream: &Stream) -> Result<(&'static str, Vec<u8>)> {
+fn image_bytes(stream: &Stream) -> Result<Option<(&'static str, Vec<u8>)>> {
     let (width, height) = crate::pdf_images_advanced::image_dimensions(stream)?;
-    let filters = stream.dict.get(b"Filter").ok();
-    if filters.is_some_and(|f| matches!(f,Object::Name(n)if n==b"DCTDecode")) {
+    let filters = match stream.dict.get(b"Filter") {
+        Ok(Object::Reference(_)) => return Ok(None),
+        Ok(Object::Array(filters))
+            if filters
+                .iter()
+                .any(|filter| matches!(filter, Object::Reference(_))) =>
+        {
+            return Ok(None);
+        }
+        Ok(_) => stream.filters()?,
+        Err(_) => Vec::new(),
+    };
+    if filters == [b"DCTDecode".as_slice()] {
         let raw = stream.content.clone();
-        let reader =
-            image::ImageReader::with_format(std::io::Cursor::new(&raw), image::ImageFormat::Jpeg);
-        ensure!(
-            reader.into_dimensions()? == (width, height),
-            "JPEG dimensions disagree with PDF image dictionary"
-        );
-        let _ = image::load_from_memory(&raw)?;
-        return Ok(("jpeg", raw));
+        advanced::checked_dimensions("jpeg", &raw, (width, height))?;
+        return Ok(Some(("jpeg", raw)));
     }
-    ensure!(
-        !stream.dict.has(b"Decode"),
-        "image Decode mapping requires codec extraction"
-    );
-    ensure!(
-        stream.dict.get(b"BitsPerComponent")?.as_i64()? == 8,
-        "unsupported extracted image depth; retain reviewed original stream"
-    );
-    let color = match stream.dict.get(b"ColorSpace")?.as_name()? {
-        b"DeviceRGB" => png::ColorType::Rgb,
-        b"DeviceGray" => png::ColorType::Grayscale,
-        _ => bail!("complex PDF image color space requires reviewed extraction"),
+    if stream.dict.has(b"Decode")
+        || stream
+            .dict
+            .get(b"BitsPerComponent")
+            .and_then(Object::as_i64)
+            .ok()
+            != Some(8)
+        || filters.iter().any(|filter| {
+            ![
+                b"FlateDecode".as_slice(),
+                b"BrotliDecode",
+                b"LZWDecode",
+                b"ASCII85Decode",
+                b"ASCIIHexDecode",
+                b"RunLengthDecode",
+            ]
+            .contains(filter)
+        })
+    {
+        return Ok(None);
+    }
+    let color = match stream
+        .dict
+        .get(b"ColorSpace")
+        .and_then(Object::as_name)
+        .ok()
+    {
+        Some(b"DeviceRGB") => png::ColorType::Rgb,
+        Some(b"DeviceGray") => png::ColorType::Grayscale,
+        _ => return Ok(None),
     };
     let raw = decoded(stream)?;
     let expected = usize::try_from(
@@ -165,7 +204,56 @@ fn image_bytes(stream: &Stream) -> Result<(&'static str, Vec<u8>)> {
         let mut writer = encoder.write_header()?;
         writer.write_image_data(&raw)?;
     }
-    Ok(("png", out))
+    Ok(Some(("png", out)))
+}
+
+struct ImageBatch {
+    files: BTreeMap<String, Vec<u8>>,
+    used: usize,
+    limit: usize,
+}
+impl ImageBatch {
+    fn insert(&mut self, name: String, bytes: Vec<u8>) -> Result<()> {
+        if let Some(previous) = self.files.get(&name) {
+            ensure!(
+                previous == &bytes,
+                "conflicting extracted image filename {name}"
+            );
+            return Ok(());
+        }
+        ensure!(
+            bytes.len() <= self.limit - self.used,
+            "image batch exceeds output limit"
+        );
+        self.used += bytes.len();
+        self.files.insert(name, bytes);
+        Ok(())
+    }
+    fn manifest(&mut self, manifest: &serde_json::Value) -> Result<()> {
+        let mut writer = ManifestBytes {
+            bytes: Vec::new(),
+            limit: self.limit - self.used,
+        };
+        serde_json::to_writer_pretty(&mut writer, manifest)?;
+        self.insert("images.json".to_owned(), writer.bytes)
+    }
+}
+struct ManifestBytes {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+impl Write for ManifestBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > self.limit - self.bytes.len() {
+            return Err(io::Error::other(
+                "image batch exceeds output limit while writing manifest",
+            ));
+        }
+        self.bytes.write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 pub fn extract_images(source: &Path, directory: &Path) -> Result<()> {
     extract_images_observed(source, directory, |_, _| Ok(()))
@@ -173,8 +261,21 @@ pub fn extract_images(source: &Path, directory: &Path) -> Result<()> {
 pub fn extract_images_observed(
     source: &Path,
     directory: &Path,
+    observer: impl FnMut(pdf::PdfBoundary, &Path) -> Result<()>,
+) -> Result<()> {
+    extract_images_with_budget(source, directory, 512 * 1024 * 1024, observer)
+}
+#[doc(hidden)]
+pub fn extract_images_with_budget(
+    source: &Path,
+    directory: &Path,
+    budget: usize,
     mut observer: impl FnMut(pdf::PdfBoundary, &Path) -> Result<()>,
 ) -> Result<()> {
+    ensure!(
+        budget <= advanced::MAX_IMAGE_OUTPUT as usize,
+        "image batch output limit exceeds supported maximum"
+    );
     let inputs = pdf::SourceSnapshot::capture(&[source.to_owned()])?;
     observer(pdf::PdfBoundary::SourceCaptured, source)?;
     let doc = inputs.open_pdf(source, false, pdf::AdmissionLimits::default())?;
@@ -185,16 +286,23 @@ pub fn extract_images_observed(
     );
     let mut placements = Vec::new();
     let mut pending = Vec::new();
-    for n in 1..=pdf::page_ids(&doc)?.len() {
-        let (_, images) = artwork(&doc, n)?;
+    let mut seen = HashSet::new();
+    let geometry = pdf::geometry(&doc)?;
+    for (id, g) in pdf::page_ids(&doc)?.into_iter().zip(&geometry) {
+        let images = parse_at(&doc, id, g)?.images;
         for image in images {
-            if !pending.contains(&(image.xref, 0)) {
-                pending.push((image.xref, 0));
+            let id = (image.xref, image.generation);
+            if seen.insert(id) {
+                pending.push(id);
             }
             placements.push(image);
         }
     }
-    let mut outputs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut outputs = ImageBatch {
+        files: BTreeMap::new(),
+        used: 0,
+        limit: budget,
+    };
     let mut records = Vec::new();
     let mut cursor = 0;
     while cursor < pending.len() {
@@ -202,19 +310,21 @@ pub fn extract_images_observed(
         cursor += 1;
         let stream = doc.get_object(id)?.as_stream()?;
         crate::pdf_images_advanced::image_dimensions(stream)?;
-        let extracted = match image_bytes(stream) {
-            Ok((extension, bytes)) => {
+        let extracted = match image_bytes(stream)? {
+            Some((extension, bytes)) => {
                 crate::pdf_images_advanced::Extracted::native(extension, bytes)
             }
-            Err(_) => crate::pdf_images_advanced::extract_image(&doc, id)?,
+            None => crate::pdf_images_advanced::extract_image(&doc, id)?,
         };
         let ext = extracted.extension;
         let bytes = extracted.bytes;
         let resources = crate::pdf_images_advanced::retained_resources(&doc, id)?;
-        outputs.extend(extracted.auxiliary);
-        outputs.extend(resources.files);
-        let name = format!("image-{}.{}", id.0, ext);
-        let original = format!("image-{}.stream", id.0);
+        for (name, bytes) in extracted.auxiliary.into_iter().chain(resources.files) {
+            outputs.insert(name, bytes)?;
+        }
+        let key = image_key(id);
+        let name = format!("image-{key}.{ext}");
+        let original = format!("image-{key}.stream");
         let mask = stream
             .dict
             .get(b"SMask")
@@ -222,7 +332,7 @@ pub fn extract_images_observed(
             .map(Object::as_reference)
             .transpose()?;
         if let Some(mask) = mask
-            && !pending.contains(&mask)
+            && seen.insert(mask)
         {
             pending.push(mask);
         }
@@ -232,11 +342,20 @@ pub fn extract_images_observed(
             .ok()
             .and_then(|v| v.as_reference().ok());
         if let Some(mask) = hard_mask
-            && !pending.contains(&mask)
+            && seen.insert(mask)
         {
             pending.push(mask);
         }
         let mut record = json!({"xref":id.0,"width":stream.dict.get(b"Width")?.as_i64()?,"height":stream.dict.get(b"Height")?.as_i64()?,"smask":mask.map(|i|i.0).unwrap_or(0),"mask":hard_mask.map(|i|i.0).unwrap_or(0),"file":name,"original_stream":original,"original_stream_sha256":format!("{:x}",Sha256::digest(&stream.content)),"extracted_sha256":format!("{:x}",Sha256::digest(&bytes)),"pdf_dictionary":format!("{:?}",stream.dict),"extraction":extracted.metadata,"retained_resources":resources.records});
+        if id.1 != 0 {
+            record["generation"] = json!(id.1);
+        }
+        if let Some(mask) = mask.filter(|id| id.1 != 0) {
+            record["smask_generation"] = json!(mask.1);
+        }
+        if let Some(mask) = hard_mask.filter(|id| id.1 != 0) {
+            record["mask_generation"] = json!(mask.1);
+        }
         if let Some(mask) = mask {
             let mask_stream = doc.get_object(mask)?.as_stream()?;
             let preview = if ext == "png" {
@@ -246,7 +365,7 @@ pub fn extract_images_observed(
             };
             record["soft_mask_preview"] = match preview {
                 Ok(Some(png)) => {
-                    let preview_name = format!("image-{}.white-preview.png", id.0);
+                    let preview_name = format!("image-{key}.white-preview.png");
                     let sha256 = format!("{:x}", Sha256::digest(&png));
                     let mask_sha256 = format!("{:x}", Sha256::digest(&mask_stream.content));
                     let metadata = json!({
@@ -259,7 +378,7 @@ pub fn extract_images_observed(
                         "background_rgb": [255, 255, 255],
                         "color_conversion": "none beyond the separately extracted RGB representation"
                     });
-                    outputs.insert(preview_name, png);
+                    outputs.insert(preview_name, png)?;
                     metadata
                 }
                 Ok(None) => {
@@ -269,15 +388,13 @@ pub fn extract_images_observed(
             };
         }
         records.push(record);
-        outputs.insert(name, bytes);
-        outputs.insert(original, stream.content.clone());
-        ensure!(
-            outputs.values().map(Vec::len).sum::<usize>() <= 512 * 1024 * 1024,
-            "image batch exceeds output limit"
-        );
+        outputs.insert(name, bytes)?;
+        outputs.insert(original, stream.content.clone())?;
     }
-    outputs.insert("images.json".to_owned(),serde_json::to_vec_pretty(&json!({"format":"pdf-images","images":records,"placements":placements,"pages":pdf::geometry(&doc)?}))?);
-    for name in outputs.keys() {
+    outputs.manifest(
+        &json!({"format":"pdf-images","images":records,"placements":placements,"pages":geometry}),
+    )?;
+    for name in outputs.files.keys() {
         publication::validate_destination(&directory.join(name), &[source.to_owned()])?;
     }
     fs::create_dir_all(directory)?;
@@ -286,7 +403,7 @@ pub fn extract_images_observed(
         .tempdir_in(directory)?;
     let mut entries = Vec::new();
     let mut expected = Vec::new();
-    for (name, bytes) in outputs {
+    for (name, bytes) in outputs.files {
         let p = stage.path().join(&name);
         fs::write(&p, &bytes)?;
         let fingerprint = crate::identity::file_identity(&p, Some(pdf::MAX_PDF_BYTES))?;

@@ -223,11 +223,13 @@ fn resolve_target(owner: &str, target: &str) -> Result<String> {
 }
 
 pub fn read_package(path: &Path) -> Result<Package> {
-    ensure!(
-        fs::metadata(path)?.is_file() && fs::metadata(path)?.len() <= 128 * 1024 * 1024,
-        "DOCX must be a regular ZIP file no larger than 128 MiB"
-    );
-    let mut archive = ZipArchive::new(File::open(path)?).context("invalid DOCX ZIP archive")?;
+    let bytes = Inputs::default().read(path, 128 * 1024 * 1024)?;
+    read_package_bytes(&bytes)
+}
+
+fn read_package_bytes(bytes: &[u8]) -> Result<Package> {
+    let mut archive =
+        ZipArchive::new(std::io::Cursor::new(bytes)).context("invalid DOCX ZIP archive")?;
     ensure!(
         !archive.is_empty() && archive.len() <= 4096,
         "DOCX must contain 1 to 4096 archive members"
@@ -484,65 +486,9 @@ pub fn read_package(path: &Path) -> Result<Package> {
 }
 
 pub fn inspect_package(path: &Path) -> Result<Value> {
-    let package = read_package(path)?;
-    let mut nodes = Vec::new();
-    let mut sections = Vec::new();
-    let mut structures = BTreeMap::<String, u64>::new();
-    let counted = [
-        "tbl",
-        "drawing",
-        "fldSimple",
-        "fldChar",
-        "ins",
-        "del",
-        "commentReference",
-        "footnoteReference",
-        "endnoteReference",
-        "hyperlink",
-        "oMath",
-    ];
-    for member in &package.members {
-        let lower = member.name.to_ascii_lowercase();
-        if !lower.ends_with(".xml")
-            && !lower.ends_with(".rels")
-            && !package.stories.contains(&member.name)
-        {
-            continue;
-        }
-        let root = xml(&member.data)?;
-        if package.stories.contains(&member.name) {
-            for (index, node) in root.descendants().filter(|n| is(*n, W, "t")).enumerate() {
-                nodes.push(
-                    json!({"part":member.name,"index":index,"text":node.text().unwrap_or("")}),
-                );
-            }
-        }
-        for node in root.descendants().filter(Node::is_element) {
-            if counted.contains(&node.tag_name().name()) {
-                *structures.entry(node.tag_name().name().into()).or_default() += 1;
-            }
-            if is(node, W, "sectPr") {
-                let mut geometry = BTreeMap::new();
-                for field in ["pgSz", "pgMar", "cols"] {
-                    if let Some(element) = child(node, field) {
-                        geometry.insert(
-                            field,
-                            element
-                                .attributes()
-                                .map(|a| (a.name(), a.value()))
-                                .collect::<BTreeMap<_, _>>(),
-                        );
-                    }
-                }
-                sections.push(json!({"part":member.name,"geometry_twips":geometry}));
-            }
-        }
-    }
-    let media:Vec<_>=package.members.iter().filter(|m|m.name.starts_with("word/media/")).map(|m|json!({"part":m.name,"bytes":m.data.len(),"sha256":format!("{:x}",Sha256::digest(&m.data))})).collect();
-    Ok(
-        json!({"format":"docx","validation":"structural-only","render_status":"not-performed","text_nodes":nodes,"sections":sections,"relationships":package.relationships,"media":media,"structures":structures,"unsupported":package.unsupported}),
-    )
+    inventory::inventory(read_package(path)?)
 }
+
 pub fn require_editable(unsupported: &[String]) -> Result<()> {
     ensure!(
         unsupported.is_empty(),
@@ -612,13 +558,26 @@ pub fn edit_package_observed(
     destination: &Path,
     patches: &Value,
     protected_sources: &[PathBuf],
+    observe: impl FnMut(EditEvent<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut inputs = Inputs::default();
+    for path in protected_sources {
+        inputs.capture(path, 128 * 1024 * 1024)?;
+    }
+    edit_with_inputs(source, destination, patches, inputs, observe)
+}
+
+fn edit_with_inputs(
+    source: &Path,
+    destination: &Path,
+    patches: &Value,
+    mut inputs: Inputs,
     mut observe: impl FnMut(EditEvent<'_>) -> Result<()>,
 ) -> Result<()> {
-    let mut protected = vec![source.to_path_buf()];
-    protected.extend_from_slice(protected_sources);
+    let bytes = inputs.read(source, 128 * 1024 * 1024)?;
+    let protected = inputs.paths();
     let destination = publication::validate_destination(destination, &protected)?;
-    let source_before = identity::file_identity(source, Some(128 * 1024 * 1024))?;
-    let package = read_package(source)?;
+    let package = read_package_bytes(&bytes)?;
     require_editable(&package.unsupported)?;
     let patches = patches
         .as_array()
@@ -733,7 +692,7 @@ pub fn edit_package_observed(
         .prefix(".revayat-docx-")
         .tempdir_in(destination.parent().context("output has no parent")?)?;
     let staged = directory.path().join("document.docx");
-    let mut original = ZipArchive::new(File::open(source)?)?;
+    let mut original = ZipArchive::new(std::io::Cursor::new(&bytes))?;
     let mut writer = ZipWriter::new(File::create(&staged)?);
     writer.set_raw_comment(package.comment.clone().into_boxed_slice())?;
     for index in 0..original.len() {
@@ -755,38 +714,19 @@ pub fn edit_package_observed(
     }
     writer.finish()?.sync_all()?;
     read_package(&staged)?;
-    ensure!(
-        source_before == identity::file_identity(source, Some(128 * 1024 * 1024))?,
-        "source changed during DOCX edit"
-    );
-    publication::publish_observed(
+    inputs.publish(
         &[(staged, destination)],
-        &protected,
         Some(128 * 1024 * 1024),
-        |boundary, path| {
-            if boundary == publication::Boundary::BeforeCommit {
-                ensure!(
-                    source_before == identity::file_identity(source, Some(128 * 1024 * 1024))?,
-                    "source changed before DOCX publication"
-                );
-            }
-            observe(EditEvent::Publication { boundary, path })
-        },
+        |boundary, path| observe(EditEvent::Publication { boundary, path }),
     )
 }
 
-pub fn write_report(report: &Value, destination: &Path, source: &Path) -> Result<()> {
-    let protected = vec![source.to_path_buf()];
-    let destination = publication::validate_destination(destination, &protected)?;
-    let directory = tempfile::Builder::new()
-        .prefix(".revayat-docx-")
-        .tempdir_in(destination.parent().context("output has no parent")?)?;
-    let staged = directory.path().join("report.json");
-    let mut bytes = serde_json::to_vec_pretty(report)?;
-    bytes.push(b'\n');
-    fs::write(&staged, bytes)?;
-    publication::publish_files(&[(staged, destination)], &protected, None)
-}
+pub use inputs::{write_report, write_report_observed};
+#[path = "docx_inputs.rs"]
+mod inputs;
+use inputs::Inputs;
+#[path = "docx_inventory.rs"]
+mod inventory;
 
 #[path = "docx_cli.rs"]
 mod command;
@@ -794,4 +734,4 @@ mod command;
 mod create;
 pub use command::cli;
 use create::object;
-pub use create::{create_document, load_json, paragraph_xml};
+pub use create::{create_document, create_document_observed, load_json, paragraph_xml};

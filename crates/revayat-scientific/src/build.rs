@@ -8,7 +8,6 @@ use anyhow::{Context, Result, ensure};
 pub use guard::{BuildGuard, DeliveryBoundary};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -38,13 +37,21 @@ pub fn document_inputs(
         }
     } else {
         inputs.push(source.clone());
-        let html = crate::html::ParsedHtml::parse(&fs::read_to_string(&source)?)?;
-        for (_, reference) in html.image_references() {
-            if !reference.starts_with("data:") {
-                inputs.push(resolve_asset(&source, &reference)?);
-            }
+        let html = crate::html::HtmlSource::load(&source)?.html;
+        for (i, (_, reference)) in html.image_references().into_iter().enumerate() {
+            crate::lint::check_figure_reference(&reference, i + 1)?;
+            inputs.push(resolve_asset(&source, &reference)?);
         }
     }
+    let mut reviews = Vec::new();
+    for image in inputs.iter().filter(|path| is_raster(path)) {
+        let review = crate::images::review_path(image)?;
+        crate::images::plain_path(&review)?;
+        if review.try_exists()? {
+            reviews.push(review.canonicalize()?);
+        }
+    }
+    inputs.extend(reviews);
     inputs.extend(
         sidecars
             .iter()
@@ -61,23 +68,37 @@ pub fn document_inputs(
 }
 
 pub fn validate_assets(source: &Path) -> Result<()> {
-    validate_input_assets(&document_inputs(source, &[], None)?)
+    validate_input_assets(&document_inputs(source, &[], None)?, None)
 }
-fn validate_input_assets(inputs: &[PathBuf]) -> Result<()> {
-    for path in inputs {
-        if path.extension().is_some_and(|e| {
-            ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff"]
-                .iter()
-                .any(|ext| e.eq_ignore_ascii_case(ext))
-        }) {
-            ensure!(
-                !crate::images::inspect(path)?.requires_review,
-                "figure requires reviewed light-background original: {}",
-                path.file_name()
-                    .unwrap_or(path.as_os_str())
-                    .to_string_lossy()
-            );
-        }
+fn is_raster(path: &Path) -> bool {
+    path.extension().is_some_and(|e| {
+        ["png", "jpg", "jpeg", "gif", "webp", "tif", "tiff"]
+            .iter()
+            .any(|ext| e.eq_ignore_ascii_case(ext))
+    })
+}
+fn validate_input_assets(inputs: &[PathBuf], guard: Option<&BuildGuard>) -> Result<()> {
+    for path in inputs.iter().filter(|p| is_raster(p)) {
+        let inspection = crate::images::inspect_with_review(
+            path,
+            |_| Ok(()),
+            |record, fingerprint| {
+                if let Some(guard) = guard {
+                    ensure!(
+                        guard.inputs.get(&record.canonicalize()?) == Some(&fingerprint.sha256),
+                        "figure review changed after build admission"
+                    );
+                }
+                Ok(())
+            },
+        )?;
+        ensure!(
+            !inspection.requires_review,
+            "figure requires reviewed light-background original: {}",
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+        );
     }
     Ok(())
 }
@@ -330,7 +351,7 @@ pub fn cli_build_with(
         }
     }
     let inputs = document_inputs(source, &[terms.clone(), manifest.clone()], Some(&requested))?;
-    BuildGuard::create(&record, &inputs, &outputs)?;
+    let guard = BuildGuard::create(&record, &inputs, &outputs)?;
     let options = crate::lint::LintOptions {
         level: args.level,
         terms: Some(terms),
@@ -346,7 +367,7 @@ pub fn cli_build_with(
         findings.is_empty(),
         "strict source lint failed; delivery preserved"
     );
-    validate_input_assets(&inputs)?;
+    validate_input_assets(&inputs, Some(&guard))?;
     BuildGuard::check(&record, None)?;
     render(&selection, &working, &record)?;
     crate::render::validate_pdf(&working)?;

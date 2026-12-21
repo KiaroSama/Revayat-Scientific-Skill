@@ -5,6 +5,47 @@ use lopdf::dictionary;
 use revayat_scientific::runtime::{CommandSpec, run};
 use revayat_scientific::{crop as c, pdf as p, pdf_content};
 use std::fs;
+
+#[test]
+fn crop_refuses_unresolved_shear() {
+    let clip = [0., 0., 200., 200.];
+    let mut d = blank();
+    image_page(&mut d, 100, 100, vec![0; 30_000], false);
+    let mut image = pdf_content::artwork(&d, 1).unwrap().1.remove(0);
+    image.bbox = [0., 0., 200., 100.];
+    image.transform = [100., 0., 100., 1., 0., 0.];
+    assert!(c::crop_dpi(&[image.clone()], clip, 72).is_err());
+    for transform in [
+        [0., 100., -100., 0., 0., 0.],
+        [-100., 0., 0., 100., 0., 0.],
+        [100., 0., 1e-8, 100., 0., 0.],
+    ] {
+        image.transform = transform;
+        assert_eq!(c::crop_dpi(&[image.clone()], clip, 72).unwrap(), 72);
+    }
+    let (sin, cos) = 0.37_f64.sin_cos();
+    image.transform = [100. * cos, 100. * sin, -10. * sin, 10. * cos, 0., 0.]
+        .map(|value| f64::from(value as f32));
+    assert!(c::crop_dpi(&[image.clone()], clip, 72).is_ok());
+    image.transform = [100., 0., 0., 0., 0., 0.];
+    assert!(c::crop_dpi(&[image.clone()], clip, 72).is_err());
+    image.transform = [100., 0., 100., 1., 0., 0.];
+    image.bbox = [250., 250., 450., 350.];
+    assert_eq!(c::crop_dpi(&[image], clip, 72).unwrap(), 72);
+}
+
+#[test]
+fn exact_crop_budget_matches_renderer() {
+    assert_eq!(c::crop_dpi(&[], [0., 0., 10_000., 5000.], 72).unwrap(), 72);
+    assert!(c::crop_dpi(&[], [0., 0., 10_001., 5000.], 72).is_err());
+    assert_eq!(
+        c::crop_dpi(&[], [0.25, 0.25, 9999.75, 4999.75], 72).unwrap(),
+        72
+    );
+    assert!(c::crop_dpi(&[], [0.25, 0., 10_000.25, 5000.], 72).is_err());
+    assert!(c::crop_dpi(&[], [1., 1., 1., 1.], 72).is_err());
+    assert!(c::crop_dpi(&[], [1e50, 1e50, 2e50, 2e50], 72).is_err());
+}
 #[path = "support/pdf_encryption.rs"]
 mod pdf_encryption;
 fn painted_page(media: [f64; 4], artwork: [f64; 4]) -> lopdf::Document {
@@ -445,6 +486,77 @@ fn test_crop_preserves_source_sampling_and_rotation() {
         assert_eq!(fs::read(&x.source).unwrap(), before);
     }
 }
+#[test]
+fn crop_reports_final_resolution_and_pixels() {
+    let mut x = Fixture::new();
+    x.source = x.temp.path().join("résumé.pdf");
+    let mut d = document(2);
+    image_page(&mut d, 721, 360, vec![150; 721 * 360 * 3], false);
+    x.save(d);
+    let a = args(&x);
+    let map = a.map.as_ref().unwrap();
+    let rows = "figure_id\tpdf_page\tx0\ty0\tx1\ty1\nnaïve\t2\t10.75\t30.75\t35.25\t53.25\ncafé\t1\t80.75\t178.75\t101.25\t202.25\n";
+    fs::write(map, rows).unwrap();
+    let mut spec = CommandSpec::new(env!("CARGO_BIN_EXE_revayat-scientific")).args([
+        "crop".into(),
+        a.pdf.clone().into_os_string(),
+        "--out".into(),
+        a.out.clone().into_os_string(),
+        "--map".into(),
+        map.clone().into_os_string(),
+        "--dpi".into(),
+        "72".into(),
+    ]);
+    spec.env.insert(
+        "REVAYAT_LOG_DIR".into(),
+        x.temp.path().join("logs").into_os_string(),
+    );
+    let output = run(&spec).unwrap();
+    assert!(output.success(), "{}", output.stderr_text());
+    assert_eq!(
+        output.stdout_text().trim_end(),
+        "crop-source-figures: published=2"
+    );
+
+    let mut expected = Vec::new();
+    for (index, (name, dpi, pixels)) in [("café", 361, (104, 119)), ("naïve", 72, (26, 24))]
+        .into_iter()
+        .enumerate()
+    {
+        let png = fs::File::open(a.out.join(format!("fig-{name}.png"))).unwrap();
+        let reader = png::Decoder::new(std::io::BufReader::new(png))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        let density = info.pixel_dims.unwrap();
+        assert_eq!((f64::from(density.xppu) * 0.0254).round() as u32, dpi);
+        assert_eq!((info.width, info.height), pixels);
+        expected.push(format!(
+            "crop-source-figures: crop={} dpi={dpi} width={} height={}",
+            index + 1,
+            info.width,
+            info.height
+        ));
+    }
+
+    fs::write(map, format!("{rows}late\t3\t10\t10\t30\t30\n")).unwrap();
+    let rejected = run(&spec).unwrap();
+    assert!(!rejected.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(
+        rejected
+            .stderr_text()
+            .contains("requested PDF page out of range")
+    );
+    assert!(
+        !rejected
+            .stderr_text()
+            .contains("crop-source-figures: crop=")
+    );
+
+    assert_eq!(output.stderr_text().lines().collect::<Vec<_>>(), expected);
+}
+
 #[test]
 fn test_crop_rejects_oversized_allocation_and_invalid_density() {
     let x = Fixture::new();

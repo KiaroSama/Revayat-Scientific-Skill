@@ -50,6 +50,8 @@ and [Vazirmatn 33.003](https://github.com/rastikerdar/vazirmatn/releases/tag/v33
 The last four already match this branch's pins. The CodeQL 4.39.3 update
 from dependency PR #32 is already present in the Rust reference branch.
 
+The 2.7 update moved the workflow scanner to [zizmor 1.33.1](https://github.com/zizmorcore/zizmor/releases/tag/v1.33.1). The 1.33 series adds a Git checkout audit, and 1.33.1 fixes an audit failure on service expressions.
+
 ## Further skill review — 2026-09-24
 
 The following public repositories were inspected for reusable procedures. Since

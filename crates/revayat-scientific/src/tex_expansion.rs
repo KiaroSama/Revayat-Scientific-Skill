@@ -496,9 +496,11 @@ fn merge_definition_ranges(
 
 pub fn source_closure(source: &Path, root: Option<&Path>) -> Result<SourceClosure> {
     let source = fs::canonicalize(source)?;
-    let root = fs::canonicalize(
-        root.unwrap_or_else(|| source.parent().expect("absolute source has parent")),
-    )?;
+    ensure!(source.is_file(), "source must be a regular file");
+    let root = fs::canonicalize(match root {
+        Some(path) => path,
+        None => source.parent().context("source has no parent")?,
+    })?;
     let mut expansion = Expansion {
         root,
         closure: SourceClosure {

@@ -1,10 +1,10 @@
 # Translation and review roles
 
-Follow the [six-stage workflow](multi-agent-workflow.md) on every translation. Use the current host's tools and the requested model where available. Record the actual reviewer and coverage. Only a host that physically lacks spawning can use the disclosed sequential fallback; record `self-review` in `progress.md` for both review passes in that mode.
+Follow the [six-stage workflow](multi-agent-workflow.md) on every translation. Use the current host's tools and the requested model where available. Assign separate specialists only when the user consents. If the user chooses solo work or the host cannot delegate, record the reason and complete all six sequential passes. Record Stages 3 and 6 as self-review in `progress.md`. A failed or denied assignment leaves its stage incomplete. Record the actual reviewer and coverage.
 
 ## Independent review
 
-Stages 3 and 6 use separate reviewers who did not write, apply or repair the translation. Reviewers return exact source/target locations and reasons. The coordinator validates findings before the Stage 4 integrator applies them and routes unresolved disagreements with the source and competing spans. A missing review stays unverified.
+In delegated work, Stages 3 and 6 use separate reviewers who did not write, apply or repair the translation. Reviewers return exact source/target locations and reasons. The coordinator validates findings before the Stage 4 integrator applies them and routes unresolved disagreements with the source and competing spans. A missing review stays unverified.
 
 ## Translation brief
 

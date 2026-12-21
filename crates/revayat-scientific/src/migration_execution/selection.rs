@@ -27,6 +27,42 @@ const WINDOWS_NATIVE_CASES: &[&str] = &[
 
 /// Required actual case outcomes. This is not native qualification or nested-stage proof.
 pub(super) fn required_outcomes(report: &CollectedExecution) -> Result<()> {
+    ensure!(
+        report.binaries.iter().all(|binary| binary.exit != Some(0)
+            || binary
+                .cases
+                .values()
+                .all(|outcome| *outcome != CaseOutcome::Failed)),
+        "successful harness exit contradicts a failed case"
+    );
+    if report.tier == "scientific" {
+        for (target, _) in EQUIPPED {
+            let selected = select_equipped_cases(
+                &report.tier,
+                &report.platform,
+                Some(target),
+                &inventory(Some(target), &report.platform),
+            )?;
+            if selected.is_empty() {
+                continue;
+            }
+            let qualified = format!("crates/revayat-scientific/test/{target}");
+            let binary = report
+                .binaries
+                .iter()
+                .find(|binary| {
+                    binary.target == qualified && binary.mapping_target.as_deref() == Some(*target)
+                })
+                .context("required scientific harness missing")?;
+            ensure!(
+                selected
+                    .iter()
+                    .all(|case| binary.cases.get(case) == Some(&CaseOutcome::Passed)),
+                "required scientific case did not pass in {target}"
+            );
+        }
+        return Ok(());
+    }
     let (target, cases) = match (report.tier.as_str(), report.platform.as_str()) {
         ("portable", _) => (NOTICE_TARGET, NOTICE_CASES),
         ("native", "windows") => (WINDOWS_NATIVE_TARGET, WINDOWS_NATIVE_CASES),

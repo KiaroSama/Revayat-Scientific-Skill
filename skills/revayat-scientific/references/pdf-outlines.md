@@ -36,3 +36,5 @@ Native regression targets are `pdf_outlines`, `pdf_links`, `pdf_admission` and
 `pdf_page_integrity`. Real Poppler tests compare source and derivative pixels for
 rotated/cropped pages. Scientific CI executes them with `--include-ignored`; an
 unexecuted optional integration test is reported as ignored, not passed.
+
+Page selection preserves supported bookmarks, their nesting, styles and actions. Every local bookmark must still point to a selected page. An omitted or unresolved target stops extraction before the destination changes. Select a range containing every target or review the source bookmarks first.

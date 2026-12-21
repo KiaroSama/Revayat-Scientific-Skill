@@ -2,8 +2,25 @@
 use revayat_scientific::runtime::{CommandSpec, run};
 use revayat_scientific::text_order::*;
 use std::fs;
+mod runtime_support;
 const VISIBLE: &str = "متن علمی اصلی برای بررسی دقیق ترتیب حروف";
 const HIDDEN: &str = "داده آزمایشی غیر قابل نمایش در سند";
+#[test]
+fn tex_link_contributes_only_visible_label() {
+    use revayat_scientific::tex::plain_tex;
+    let source =
+        format!("پیشوند \\href{{https://example.test/{HIDDEN}}}{{\\emph{{{VISIBLE}}}}} پسوند");
+    let plain = plain_tex(&source).unwrap();
+    assert_eq!(plain, format!("پیشوند {VISIBLE} پسوند"));
+    let windows = persian_windows(&plain, 12).unwrap();
+    assert_eq!(classify(&windows, HIDDEN, 12), "inconclusive");
+    assert_eq!(classify(&windows, VISIBLE, 12), "logical");
+    assert_eq!(
+        plain_tex(&format!("\\href{{https://example.test}}{{{VISIBLE}}}")).unwrap(),
+        VISIBLE
+    );
+    assert!(plain_tex(r"\href{unclosed").is_err());
+}
 #[test]
 fn test_hidden_attribute_text_is_not_evidence() {
     let plain = strip_html(&format!("<p title=\"a > {HIDDEN}\">{VISIBLE}</p>")).unwrap();
@@ -219,6 +236,43 @@ fn test_cli_cannot_pass_using_attribute_only_evidence() {
     assert!(String::from_utf8_lossy(&r.stdout).contains("inconclusive"));
 }
 #[test]
+fn text_order_rejects_ambiguous_evidence() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.html");
+    let pdf = dir.path().join("source.pdf");
+    let extracted = dir.path().join("extracted.txt");
+    fs::write(&source, format!("<p>{VISIBLE}</p>"))?;
+    fs::write(&extracted, VISIBLE)?;
+    let invoke = |extra: &[&str]| {
+        run(
+            &CommandSpec::new(env!("CARGO_BIN_EXE_revayat-scientific")).args(
+                ["text-order", "--source", source.to_str().unwrap()]
+                    .into_iter()
+                    .chain(extra.iter().copied()),
+            ),
+        )
+    };
+    let input = ["--extracted", extracted.to_str().unwrap()];
+    let pdf_arg = pdf.to_str().unwrap();
+    for args in [&[pdf_arg, input[0], input[1]][..], &[]] {
+        let result = invoke(args)?;
+        assert_eq!(result.code, 2);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("Usage:"));
+    }
+    assert_eq!(invoke(&input)?.code, 0);
+    runtime_support::pdf(&pdf)?;
+    let plain = invoke(&[pdf_arg])?;
+    assert_eq!(plain.code, 0);
+    assert!(String::from_utf8_lossy(&plain.stderr).contains("inconclusive"));
+    let json = invoke(&[pdf_arg, "--json"])?;
+    assert_eq!(json.code, 3);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json.stdout)?["order"],
+        "inconclusive"
+    );
+    Ok(())
+}
+#[test]
 #[ignore = "requires sandboxed Chromium and Persian fonts; scientific CI must execute this real PDF source-token test"]
 fn test_real_two_page_pdf_matches_source_tokens() -> anyhow::Result<()> {
     let d = tempfile::tempdir()?;
@@ -271,4 +325,34 @@ fn native_classifier_distinguishes_logical_visual_and_inconclusive() {
     assert_eq!(classify(&windows, &visual, 12), "visual");
     assert_eq!(classify(&windows, "", 12), "inconclusive");
     assert_eq!(fold("ﻋﻠﻤﯽ\u{200f} می\u{200c}شود"), "علمیمیشود");
+}
+
+#[test]
+fn html_extra_blocks_separate_words() {
+    for name in ["details", "listing", "menu", "search"] {
+        let html = format!("first<{name}>second</{name}>third");
+        assert_eq!(strip_html(&html).unwrap(), "first second third");
+        let prose = revayat_scientific::html::ParsedHtml::parse(&html)
+            .unwrap()
+            .lint_prose()
+            .0;
+        assert!(prose.contains("first\0second\0third"));
+    }
+    assert_eq!(
+        strip_html("be<em>fo</em>re<span hidden>x</span>").unwrap(),
+        "before"
+    );
+}
+
+#[test]
+fn classification_bounds_overlapping_searches() {
+    let w = vec![vec!["سلام".to_owned(), "دنیا".to_owned()]; 50];
+    assert_eq!(classify(&w, "سلام دنیا", 1), "logical");
+    assert_eq!(classify(&w, "دنیا سلام", 1), "visual");
+    assert_eq!(classify(&w, "ایندمالس", 1), "visual");
+    assert_eq!(classify(&w, "سلام دنیا دنیا سلام", 1), "inconclusive");
+    assert_eq!(classify(&w, "", 1), "inconclusive");
+    assert_eq!(classify_bounded(&w, "سلام دنیا", 1, 1), "inconclusive");
+    assert_eq!(classify_bounded(&w, "سلام دنیا", 1, 200), "logical");
+    assert_eq!(classify(&[vec!["باب".into()]], "باب", 1), "logical");
 }

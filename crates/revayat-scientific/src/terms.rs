@@ -32,7 +32,7 @@ pub fn parse_pairs(text: &str, level: &str) -> Result<Vec<Pair>> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let parts: Vec<_> = line.split('\t').map(str::trim).collect();
+        let parts: Vec<_> = raw.split('\t').map(str::trim).collect();
         if parts.starts_with(&["english", "forbidden_fa"]) {
             if record_seen {
                 bail!("row {}: duplicate terminology header", i + 1);

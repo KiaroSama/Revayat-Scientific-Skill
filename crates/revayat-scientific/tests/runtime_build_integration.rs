@@ -621,3 +621,51 @@ fn test_native_html_resource_denial_preserves_previous_output() -> Result<()> {
     fs::remove_file(outside)?;
     f.clean()
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_lookup_skips_nonexecutable_shadow() -> Result<()> {
+    use revayat_scientific::runtime::executable;
+    use std::os::unix::fs::PermissionsExt;
+    const PROBE: &str = "REVAYAT_LOOKUP_TEST_ROOT";
+    if let Some(root) = std::env::var_os(PROBE) {
+        let root = std::path::PathBuf::from(root);
+        assert_eq!(
+            executable("برنامه probe")?,
+            root.join("later/برنامه probe").canonicalize()?
+        );
+        assert!(executable(root.join("first/برنامه probe").to_str().unwrap()).is_err());
+        assert!(executable(root.join("missing/برنامه probe").to_str().unwrap()).is_err());
+        assert!(executable("missing probe").is_err());
+        return Ok(());
+    }
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    for part in ["first", "later"] {
+        fs::create_dir(root.join(part))?;
+        let file = root.join(part).join("برنامه probe");
+        fs::write(&file, b"fixture")?;
+        fs::set_permissions(
+            &file,
+            fs::Permissions::from_mode(if part == "first" { 0o600 } else { 0o700 }),
+        )?;
+    }
+    let output = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "unix_lookup_skips_nonexecutable_shadow",
+            "--exact",
+            "--nocapture",
+        ])
+        .env(PROBE, root)
+        .env(
+            "PATH",
+            std::env::join_paths([root.join("first"), root.join("later")])?,
+        )
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    Ok(())
+}

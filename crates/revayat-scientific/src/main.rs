@@ -115,15 +115,17 @@ fn dispatch(cli: &Cli) -> Result<i32> {
         "source-closure" | "ledger" => {
             anyhow::ensure!(args.len() == 1, "expected exactly one source path");
             let source = PathBuf::from(&args[0]);
-            let value = if cli.command == "ledger" {
-                serde_json::to_value(revayat::ledger::read_ledger(
+            if cli.command == "ledger" {
+                let value = serde_json::to_value(revayat::ledger::read_ledger(
                     &source,
                     &["source", "output"],
-                )?)?
+                )?)?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
-                serde_json::to_value(revayat::tex::source_closure(&source, None)?)?
-            };
-            println!("{}", serde_json::to_string_pretty(&value)?);
+                let closure = revayat::tex::source_closure(&source, None)?;
+                let bytes = closure.bounded_json(revayat::runtime::MAX_DIAGNOSTICS)?;
+                io::stdout().lock().write_all(&bytes)?;
+            }
             Ok(0)
         }
         _ => bail!("unknown command"),

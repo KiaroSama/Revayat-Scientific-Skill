@@ -724,3 +724,4 @@ fn test_unreadable_git_index_refuses_before_packaging() {
     f.refused(&path);
 }
 include!("support/distribution_package_delivery.rs");
+include!("support/package_candidate.rs");

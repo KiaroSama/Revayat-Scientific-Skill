@@ -6,8 +6,8 @@ use std::{fs, path::Path};
 
 fn measured<'a>(statuses: &'a [Value], id: &ReportingIdentity<'_>) -> Option<(&'a str, bool)> {
     let url = format!(
-        "https://github.com/{}/actions/runs/{}",
-        id.repository, id.run_id
+        "https://github.com/{}/actions/runs/{}/attempts/{}",
+        id.repository, id.run_id, id.attempt
     );
     let row = statuses
         .iter()
@@ -82,6 +82,42 @@ pub(super) fn write(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn coverage_rejects_previous_attempt_of_same_run() -> Result<()> {
+        let id = ReportingIdentity {
+            repository: "a/b",
+            sha: "1234",
+            run_id: 17,
+            attempt: 2,
+        };
+        let stale = json!({
+            "target_url": "https://github.com/a/b/actions/runs/17",
+            "context": "coverage", "description": "87.73%", "state": "success"
+        });
+        let root = tempfile::tempdir()?;
+        let out = root.path().join("stale");
+        assert!(write(&out, &id, "success", std::slice::from_ref(&stale)).is_err());
+        assert!(fs::read_to_string(out.join("ci.svg"))?.contains("CI: failing"));
+        assert!(fs::read_to_string(out.join("coverage.svg"))?.contains("coverage: unavailable"));
+        let mut current = stale;
+        current["target_url"] = json!("https://github.com/a/b/actions/runs/17/attempts/1");
+        assert_eq!(measured(std::slice::from_ref(&current), &id), None);
+        current["target_url"] = json!("https://github.com/a/b/actions/runs/17/attempts/2");
+        current["description"] = json!("85.00%");
+        assert_eq!(
+            measured(std::slice::from_ref(&current), &id),
+            Some(("85.00%", true))
+        );
+        current["state"] = json!("failure");
+        assert_eq!(
+            measured(std::slice::from_ref(&current), &id),
+            Some(("85.00%", false))
+        );
+        current["description"] = json!("85%");
+        assert_eq!(measured(&[current], &id), None);
+        Ok(())
+    }
     #[test]
     fn badges_bind_the_measured_status_to_this_run() -> Result<()> {
         let id = ReportingIdentity {
@@ -90,7 +126,7 @@ mod tests {
             run_id: 17,
             attempt: 1,
         };
-        let status = json!({"target_url":"https://github.com/a/b/actions/runs/17","context":"coverage","description":"87.73%","state":"success"});
+        let status = json!({"target_url":"https://github.com/a/b/actions/runs/17/attempts/1","context":"coverage","description":"87.73%","state":"success"});
         let root = tempfile::tempdir()?;
         let out = root.path().join("site");
         write(&out, &id, "success", std::slice::from_ref(&status))?;

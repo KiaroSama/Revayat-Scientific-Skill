@@ -36,6 +36,14 @@ pub struct RetainedResources {
     pub records: Vec<Value>,
 }
 
+pub(crate) fn image_key(id: ObjectId) -> String {
+    if id.1 == 0 {
+        id.0.to_string()
+    } else {
+        format!("{}-g{}", id.0, id.1)
+    }
+}
+
 pub fn image_dimensions(stream: &Stream) -> Result<(u32, u32)> {
     let width = u32::try_from(stream.dict.get(b"Width")?.as_i64()?)?;
     let height = u32::try_from(stream.dict.get(b"Height")?.as_i64()?)?;
@@ -429,13 +437,71 @@ fn output_set(directory: &Path, prefix: &str) -> Result<BTreeMap<String, PathBuf
     }
     Ok(selected)
 }
-fn checked_dimensions(extension: &str, bytes: &[u8], expected: (u32, u32)) -> Result<()> {
-    if matches!(extension, "png" | "tif" | "tiff" | "jpg" | "jpeg") {
-        let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+#[doc(hidden)]
+pub fn checked_dimensions(extension: &str, bytes: &[u8], expected: (u32, u32)) -> Result<()> {
+    let format = match extension {
+        "png" => image::ImageFormat::Png,
+        "tif" | "tiff" => image::ImageFormat::Tiff,
+        "jpg" | "jpeg" => image::ImageFormat::Jpeg,
+        _ => return Ok(()),
+    };
+    ensure!(
+        expected.0 > 0
+            && expected.1 > 0
+            && u64::from(expected.0) * u64::from(expected.1) <= 50_000_000
+            && bytes.len() as u64 <= MAX_IMAGE_OUTPUT,
+        "codec image exceeds supported limits"
+    );
+    ensure!(
+        image::guess_format(bytes)? == format,
+        "codec output format disagrees with filename"
+    );
+    if format == image::ImageFormat::Png {
+        let mut decoder = png::Decoder::new(Cursor::new(bytes));
+        decoder.set_limits(png::Limits {
+            bytes: MAX_IMAGE_OUTPUT as usize,
+        });
+        let mut reader = decoder.read_info()?;
+        ensure!(
+            (reader.info().width, reader.info().height) == expected,
+            "codec changed image dimensions"
+        );
+        ensure!(
+            reader.info().animation_control.is_none(),
+            "codec PNG preview must be a still image"
+        );
+        let size = reader
+            .output_buffer_size()
+            .context("codec PNG buffer exceeds supported limits")?;
+        ensure!(
+            size <= MAX_IMAGE_OUTPUT as usize,
+            "codec PNG buffer exceeds supported limits"
+        );
+        reader.next_frame(&mut vec![0; size])?;
+        reader.finish()?;
+    } else if format == image::ImageFormat::Tiff {
+        // Read the samples directly so CMYK and high-depth TIFFs need no conversion.
+        let mut limits = tiff::decoder::Limits::default();
+        limits.decoding_buffer_size = MAX_IMAGE_OUTPUT as usize;
+        let mut decoder = tiff::decoder::Decoder::new(Cursor::new(bytes))?.with_limits(limits);
+        ensure!(
+            decoder.dimensions()? == expected,
+            "codec changed image dimensions"
+        );
+        decoder.read_image()?;
+    } else {
+        let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
         ensure!(
             reader.into_dimensions()? == expected,
             "codec changed image dimensions"
         );
+        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(expected.0);
+        limits.max_image_height = Some(expected.1);
+        limits.max_alloc = Some(MAX_IMAGE_OUTPUT);
+        reader.limits(limits);
+        reader.decode()?;
     }
     Ok(())
 }
@@ -530,14 +596,16 @@ pub fn extract_image(doc: &Document, id: ObjectId) -> Result<Extracted> {
         let bytes = bounded_read(path)?;
         checked_dimensions("png", &bytes, expected)?;
         if formats.contains_key("jp2") || formats.contains_key("jpx") {
-            auxiliary.insert(format!("image-{}.decoded.png", id.0), bytes);
+            auxiliary.insert(format!("image-{}.decoded.png", image_key(id)), bytes);
         } else {
             decoded = Some(bytes);
         }
     }
     let (extension, bytes) = if let Some(bytes) = decoded {
         for (ext, path) in &formats {
-            auxiliary.insert(format!("image-{}.codec.{ext}", id.0), bounded_read(path)?);
+            let bytes = bounded_read(path)?;
+            checked_dimensions(ext, &bytes, expected)?;
+            auxiliary.insert(format!("image-{}.codec.{ext}", image_key(id)), bytes);
         }
         ("png".to_owned(), bytes)
     } else {
@@ -549,7 +617,9 @@ pub fn extract_image(doc: &Document, id: ObjectId) -> Result<Extracted> {
         let bytes = bounded_read(&formats[&extension])?;
         for (ext, path) in &formats {
             if ext != &extension {
-                auxiliary.insert(format!("image-{}.codec.{ext}", id.0), bounded_read(path)?);
+                let bytes = bounded_read(path)?;
+                checked_dimensions(ext, &bytes, expected)?;
+                auxiliary.insert(format!("image-{}.codec.{ext}", image_key(id)), bytes);
             }
         }
         (extension, bytes)
@@ -621,8 +691,16 @@ pub fn retained_resources(doc: &Document, id: ObjectId) -> Result<RetainedResour
                     stream.content.len() <= MAX_RESOURCE_BYTES,
                     "image resource stream exceeds limits"
                 );
-                let raw_name = format!("image-{}.resource-{}.stream", id.0, resource.0);
-                let decoded_name = format!("image-{}.resource-{}.decoded", id.0, resource.0);
+                let raw_name = format!(
+                    "image-{}.resource-{}.stream",
+                    image_key(id),
+                    image_key(resource)
+                );
+                let decoded_name = format!(
+                    "image-{}.resource-{}.decoded",
+                    image_key(id),
+                    image_key(resource)
+                );
                 let decoded = crate::pdf_content::decoded(stream)?;
                 ensure!(
                     decoded.len() <= MAX_RESOURCE_BYTES,

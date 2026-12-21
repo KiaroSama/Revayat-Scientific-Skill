@@ -1,8 +1,10 @@
 #[path = "common/image.rs"]
 mod common;
+#[path = "common/pdf.rs"]
+mod pdf_fixture;
 use common::*;
 use image::{GenericImageView, ImageEncoder};
-use revayat_scientific::images;
+use revayat_scientific::{crop, images};
 use std::fs;
 fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
     fs::read_dir(dir)
@@ -30,6 +32,80 @@ fn test_collision_preserves_entire_batch() {
     assert!(images::prepare(&[f._t.path().to_owned()], false).is_err());
     assert_eq!(snapshot(f._t.path()), before);
 }
+#[test]
+fn figure_destinations_refuse_folded_aliases() {
+    let f = F::new();
+    let root = f._t.path();
+    let pdf = root.join("source.pdf");
+    pdf_fixture::document(1).save(&pdf).unwrap();
+    let map = root.join("map.tsv");
+    let write_map = |name| {
+        fs::write(
+            &map,
+            format!("figure_id\tpdf_page\tx0\ty0\tx1\ty1\n{name}\t1\t10\t10\t30\t30\n"),
+        )
+        .unwrap();
+    };
+    let args = crop::Args {
+        pdf,
+        out: root.join("crops"),
+        map: Some(map.clone()),
+        cover: false,
+        cover_page: 1,
+        author_page: 0,
+        dpi: 72,
+    };
+    fs::create_dir(&args.out).unwrap();
+
+    image::RgbaImage::from_pixel(12, 10, image::Rgba([0, 255, 0, 120]))
+        .save(&f.image)
+        .unwrap();
+    let original = fs::read(&f.image).unwrap();
+    assert_eq!(
+        images::prepare(std::slice::from_ref(&f.image), false).unwrap(),
+        1
+    );
+    assert_eq!(fs::read(root.join("figure.png.orig")).unwrap(), original);
+    assert_eq!(
+        image::open(&f.image).unwrap().color(),
+        image::ColorType::Rgb8
+    );
+
+    write_map("exact");
+    let exact = args.out.join("fig-exact.png");
+    fs::write(&exact, b"previous crop").unwrap();
+    assert_eq!(crop::crop_document(&args).unwrap(), 1);
+    assert_eq!(image::open(exact).unwrap().dimensions(), (20, 20));
+
+    let expected = "output collides with an existing case-variant filename";
+    let mut prepare_errors = Vec::new();
+    for (name, variant) in [("sample", "SAMPLE"), ("oﬃce", "office")] {
+        let input = root.join(format!("{name}.jpg"));
+        image::RgbImage::from_pixel(12, 10, image::Rgb([255, 0, 0]))
+            .save(&input)
+            .unwrap();
+        fs::write(root.join(format!("{variant}.png")), b"previous figure").unwrap();
+        fs::write(
+            args.out.join(format!("fig-{variant}.png")),
+            b"previous crop",
+        )
+        .unwrap();
+        write_map(name);
+
+        let before = snapshot(root);
+        let crops = snapshot(&args.out);
+        let error = images::prepare(&[input], false).unwrap_err();
+        prepare_errors.push(error.to_string());
+        assert_eq!(
+            crop::crop_document(&args).unwrap_err().to_string(),
+            expected
+        );
+        assert_eq!(snapshot(root), before);
+        assert_eq!(snapshot(&args.out), crops);
+    }
+    assert_eq!(prepare_errors, [expected; 2]);
+}
+
 #[test]
 fn test_depth_frames_and_invalid_profile_refuse_without_mutation() {
     let f = F::new();
@@ -430,4 +506,149 @@ fn test_changed_source_during_publication_preserves_delivery() {
     assert_eq!(fs::read(&source).unwrap(), expected);
     assert!(!source.with_extension("png").exists());
     assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn mislabeled_image_never_replaced_in_place() {
+    for (extension, format) in [
+        ("png", image::ImageFormat::Jpeg),
+        ("jpg", image::ImageFormat::Png),
+        ("PNG", image::ImageFormat::Png),
+        ("JPEG", image::ImageFormat::Jpeg),
+        ("jpg", image::ImageFormat::Jpeg),
+    ] {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join(format!("sample.{extension}"));
+        image::RgbImage::new(8, 6)
+            .save_with_format(&path, format)
+            .unwrap();
+        let before = snapshot(t.path());
+        let result = images::prepare(std::slice::from_ref(&path), false);
+        if image::ImageFormat::from_extension(extension) != Some(format) {
+            assert!(result.is_err());
+            assert_eq!(before, snapshot(t.path()));
+        } else {
+            assert_eq!(
+                result.unwrap(),
+                usize::from(format != image::ImageFormat::Png)
+            );
+        }
+    }
+}
+
+#[test]
+fn unitless_exif_never_becomes_dpi() {
+    for (unit, scale) in [(1u16, 1.), (2, 1. / 0.0254), (3, 100.), (4, 0.)] {
+        for rotate in [6u16, 8] {
+            let f = F::new();
+            let mut data = b"II\x2a\0\x08\0\0\0\x04\0".to_vec();
+            for (tag, ty, value) in [
+                (274u16, 3u16, rotate as u32),
+                (282, 5, 62),
+                (283, 5, 70),
+                (296, 3, unit as u32),
+            ] {
+                data.extend(tag.to_le_bytes());
+                data.extend(ty.to_le_bytes());
+                data.extend(1u32.to_le_bytes());
+                data.extend(value.to_le_bytes());
+            }
+            for v in [0u32, 120, 1, 240, 1] {
+                data.extend(v.to_le_bytes());
+            }
+            let mut info = png::Info::with_size(8, 4);
+            info.color_type = png::ColorType::Rgba;
+            info.exif_metadata = Some(data.into());
+            png::Encoder::with_info(fs::File::create(&f.image).unwrap(), info)
+                .unwrap()
+                .write_header()
+                .unwrap()
+                .write_image_data(&[255; 128])
+                .unwrap();
+            let before = fs::read(&f.image).unwrap();
+            let result = images::prepare(std::slice::from_ref(&f.image), false);
+            if unit == 4 {
+                assert!(result.is_err());
+                assert_eq!(fs::read(&f.image).unwrap(), before);
+                continue;
+            }
+            assert_eq!(result.unwrap(), 1);
+            let reader = png::Decoder::new(std::io::Cursor::new(fs::read(&f.image).unwrap()))
+                .read_info()
+                .unwrap();
+            let dims = reader.info().pixel_dims.unwrap();
+            assert_eq!(dims.unit == png::Unit::Unspecified, unit == 1);
+            assert_eq!(
+                (dims.xppu, dims.yppu),
+                (
+                    (240f64 * scale).round() as u32,
+                    (120f64 * scale).round() as u32
+                )
+            );
+            let exif = exif::Reader::new()
+                .read_raw(reader.info().exif_metadata.as_ref().unwrap().to_vec())
+                .unwrap();
+            for (tag, expected) in [
+                (exif::Tag::XResolution, 240.),
+                (exif::Tag::YResolution, 120.),
+            ] {
+                let exif::Value::Rational(v) =
+                    &exif.get_field(tag, exif::In::PRIMARY).unwrap().value
+                else {
+                    panic!()
+                };
+                assert_eq!(v[0].to_f64(), expected);
+            }
+            assert_eq!(
+                fs::read(f.image.with_extension("png.orig")).unwrap(),
+                before
+            );
+        }
+    }
+}
+
+#[test]
+fn preparation_bounds_live_rasters() {
+    for count in [2, 12] {
+        let t = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for i in 0..count {
+            let file = t.path().join(format!("{i}.png"));
+            image::RgbaImage::from_pixel(5, 6, image::Rgba([i, 55, 99, 30]))
+                .save(&file)
+                .unwrap();
+            paths.push(file);
+        }
+        let before = snapshot(t.path());
+        for fail in [true, false] {
+            let (mut live, mut peak, mut released) = (0, 0, 0);
+            let result = images::prepare_observed(&paths, false, |phase, path| {
+                if phase == images::Boundary::BeforeEncode {
+                    live += 1;
+                    peak = peak.max(live);
+                    if fail && path == paths.last().unwrap() {
+                        anyhow::bail!("last image error");
+                    }
+                } else if phase == images::Boundary::AfterEncode {
+                    live -= 1;
+                    released += 1;
+                }
+                Ok(())
+            });
+            assert_eq!(peak, 1);
+            if fail {
+                assert!(result.is_err());
+                assert_eq!(snapshot(t.path()), before);
+            } else {
+                assert_eq!(result.unwrap(), paths.len());
+                assert_eq!((live, released), (0, paths.len()));
+                for p in &paths {
+                    assert_eq!(
+                        fs::read(p.with_extension("png.orig")).unwrap(),
+                        before[p.file_name().unwrap().to_str().unwrap()]
+                    );
+                }
+            }
+        }
+    }
 }

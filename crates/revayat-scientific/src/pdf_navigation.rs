@@ -135,16 +135,37 @@ fn action(
                             .contains(&k.as_slice())),
                     "unsupported URI action data"
                 );
-                let _ = resolved(doc, a.get(b"URI")?)?.as_str()?;
+                let uri = resolved(doc, a.get(b"URI")?)?.as_str()?;
                 if let Ok(v) = a.get(b"IsMap") {
                     ensure!(matches!(v, Object::Boolean(_)), "unsupported URI IsMap");
                 }
-                return Ok(json!({"uri":object_json(doc,&Object::Dictionary(a.clone()),0)?}));
+                let mut action = json!({"uri":object_json(doc,&Object::Dictionary(a.clone()),0)?});
+                if !absolute_uri(uri) {
+                    action["uri_base"] = doc
+                        .catalog()?
+                        .get(b"URI")
+                        .ok()
+                        .map(|base| object_json(doc, base, 0))
+                        .transpose()?
+                        .unwrap_or(Value::Null);
+                }
+                return Ok(action);
             }
             _ => bail!("named, remote or advanced navigation requires reviewed copy"),
         }
     }
     Ok(Value::Null)
+}
+
+fn absolute_uri(uri: &[u8]) -> bool {
+    let Some(colon) = uri.iter().position(|byte| *byte == b':') else {
+        return false;
+    };
+    let scheme = &uri[..colon];
+    scheme.first().is_some_and(u8::is_ascii_alphabetic)
+        && scheme
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(byte))
 }
 
 pub fn links(doc: &Document, first: usize, last: usize, offset: usize) -> Result<Vec<Value>> {
@@ -234,8 +255,17 @@ fn outline_walk(
     Ok(siblings)
 }
 pub fn outlines(doc: &Document, offset: usize) -> Result<(Vec<Value>, Vec<ObjectId>)> {
-    let pages: BTreeMap<_, _> = crate::pdf::page_ids(doc)?
-        .into_iter()
+    selected_outlines(doc, &crate::pdf::page_ids(doc)?, offset)
+}
+pub(crate) fn selected_outlines(
+    doc: &Document,
+    selected: &[ObjectId],
+    offset: usize,
+) -> Result<(Vec<Value>, Vec<ObjectId>)> {
+    ensure!(!selected.is_empty(), "outline selection has no pages");
+    let pages = selected
+        .iter()
+        .copied()
         .enumerate()
         .map(|(i, id)| (id, i))
         .collect();

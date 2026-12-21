@@ -1,5 +1,8 @@
 //! New DOCX creation with strict JSON, script-aware runs and bounded images.
 use super::*;
+#[path = "docx_create_budget.rs"]
+mod budget;
+use budget::CreationBudget;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::{io::Cursor, path::Component, sync::LazyLock};
 
@@ -64,18 +67,12 @@ impl<'de> Deserialize<'de> for Unique {
     }
 }
 pub fn load_json(path: &Path) -> Result<Value> {
-    ensure!(
-        fs::metadata(path)?.len() <= 8 * 1024 * 1024,
-        "JSON input exceeds 8 MiB limit"
-    );
-    let mut data = Vec::new();
-    File::open(path)?
-        .take(8 * 1024 * 1024 + 1)
-        .read_to_end(&mut data)?;
-    ensure!(
-        data.len() <= 8 * 1024 * 1024,
-        "JSON input exceeds 8 MiB limit"
-    );
+    load_json_with_inputs(path, &mut Inputs::default())
+}
+pub(super) fn load_json_with_inputs(path: &Path, inputs: &mut Inputs) -> Result<Value> {
+    let data = inputs
+        .read(path, 8 * 1024 * 1024)
+        .context("JSON input exceeds 8 MiB limit or changed")?;
     Ok(serde_json::from_slice::<Unique>(&data)
         .context("invalid content JSON")?
         .0)
@@ -212,10 +209,14 @@ pub fn paragraph_xml(
     if let Some(style) = map.get("style") {
         let style = text(style)?;
         let style_id = paragraph_style_id(style)?;
-        out.push_str(&format!("<w:pStyle w:val=\"{}\"/>", attr(style_id)));
+        budget::push_xml(
+            &mut out,
+            &format!("<w:pStyle w:val=\"{}\"/>", attr(style_id)),
+            MAX_XML,
+        )?;
     }
-    out.push_str(&on_off("bidi", rtl));
-    out.push_str("</w:pPr>");
+    budget::push_xml(&mut out, &on_off("bidi", rtl), MAX_XML)?;
+    budget::push_xml(&mut out, "</w:pPr>", MAX_XML)?;
     let default_runs;
     let runs = if let Some(runs) = map.get("runs") {
         runs.as_array().context("runs must be an array")?
@@ -236,8 +237,8 @@ pub fn paragraph_xml(
         let value = text(&item["text"])?;
         let run_rtl = boolean(item.get("rtl"), rtl)?;
         let run_lang = selected_language(item.get("language"), lang)?;
-        out.push_str("<w:r><w:rPr>");
-        out.push_str(&on_off("rtl", run_rtl));
+        budget::push_xml(&mut out, "<w:r><w:rPr>", MAX_XML)?;
+        budget::push_xml(&mut out, &on_off("rtl", run_rtl), MAX_XML)?;
         let font = match item.get("font") {
             Some(font) => Some(text(font)?),
             None if run_rtl
@@ -252,56 +253,73 @@ pub fn paragraph_xml(
         };
         if let Some(font) = font {
             let font = attr(font);
-            out.push_str(&format!(
-                "<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\" w:cs=\"{font}\"/>"
-            ));
+            budget::push_xml(
+                &mut out,
+                &format!("<w:rFonts w:ascii=\"{font}\" w:hAnsi=\"{font}\" w:cs=\"{font}\"/>"),
+                MAX_XML,
+            )?;
         }
         for (key, simple, complex) in [("bold", "b", "bCs"), ("italic", "i", "iCs")] {
             if let Some(value) = item.get(key) {
                 let enabled = boolean(Some(value), false)?;
-                out.push_str(&on_off(simple, enabled));
-                out.push_str(&on_off(complex, enabled));
+                budget::push_xml(&mut out, &on_off(simple, enabled), MAX_XML)?;
+                budget::push_xml(&mut out, &on_off(complex, enabled), MAX_XML)?;
             }
         }
         if let Some(size) = item.get("size_pt") {
             let size = (number(size, 1., 200.)? * 2.).floor() as u32;
-            out.push_str(&format!(
-                "<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>"
-            ));
+            budget::push_xml(
+                &mut out,
+                &format!("<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>"),
+                MAX_XML,
+            )?;
         }
         let lang = attr(run_lang);
-        out.push_str(&format!(
-            "<w:lang w:val=\"{lang}\" w:bidi=\"{lang}\"/></w:rPr>"
-        ));
+        budget::push_xml(
+            &mut out,
+            &format!("<w:lang w:val=\"{lang}\" w:bidi=\"{lang}\"/></w:rPr>"),
+            MAX_XML,
+        )?;
         // OOXML represents tabs and line breaks with dedicated run children.
         let mut buffer = String::new();
         for ch in value.chars() {
             if matches!(ch, '\t' | '\n') {
                 if !buffer.is_empty() {
-                    out.push_str(&format!(
-                        "<w:t xml:space=\"preserve\">{}</w:t>",
-                        xml_escape(&buffer)
-                    ));
+                    budget::push_xml(
+                        &mut out,
+                        &format!("<w:t xml:space=\"preserve\">{}</w:t>", xml_escape(&buffer)),
+                        MAX_XML,
+                    )?;
                     buffer.clear();
                 }
-                out.push_str(if ch == '\t' { "<w:tab/>" } else { "<w:br/>" });
+                budget::push_xml(
+                    &mut out,
+                    if ch == '\t' { "<w:tab/>" } else { "<w:br/>" },
+                    MAX_XML,
+                )?;
             } else {
                 buffer.push(ch);
             }
         }
         if !buffer.is_empty() || value.is_empty() {
-            out.push_str(&format!(
-                "<w:t xml:space=\"preserve\">{}</w:t>",
-                xml_escape(&buffer)
-            ));
+            budget::push_xml(
+                &mut out,
+                &format!("<w:t xml:space=\"preserve\">{}</w:t>", xml_escape(&buffer)),
+                MAX_XML,
+            )?;
         }
-        out.push_str("</w:r>");
+        budget::push_xml(&mut out, "</w:r>", MAX_XML)?;
     }
-    out.push_str("</w:p>");
+    budget::push_xml(&mut out, "</w:p>", MAX_XML)?;
     Ok(out)
 }
 
-fn image_asset(root: &Path, value: &Value) -> Result<(PathBuf, Vec<u8>, u32, u32, &'static str)> {
+fn image_asset(
+    root: &Path,
+    value: &Value,
+    inputs: &mut Inputs,
+    budget: &mut CreationBudget,
+) -> Result<(PathBuf, Vec<u8>, u32, u32, &'static str)> {
     let value = value
         .as_str()
         .filter(|s| !s.is_empty())
@@ -331,13 +349,12 @@ fn image_asset(root: &Path, value: &Value) -> Result<(PathBuf, Vec<u8>, u32, u32
         fs::metadata(&path)?.len() <= MAX_MEMBER,
         "image exceeds 64 MiB limit"
     );
-    let mut data = Vec::new();
-    File::open(&path)?
-        .take(MAX_MEMBER + 1)
-        .read_to_end(&mut data)?;
+    let size = fs::metadata(&path)?.len();
+    budget.member(size, false)?;
+    let data = inputs.read(&path, size)?;
     ensure!(
-        data.len() as u64 <= MAX_MEMBER,
-        "image exceeds 64 MiB limit"
+        data.len() as u64 == size,
+        "image changed after size reservation"
     );
     let format = image::guess_format(&data)?;
     ensure!(
@@ -411,7 +428,30 @@ fn zip_members(path: &Path, members: &[(String, Vec<u8>)]) -> Result<()> {
 }
 
 pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
-    let content = load_json(content_path)?;
+    create_document_observed(content_path, destination, |_, _| Ok(()))
+}
+
+pub fn create_document_observed(
+    content_path: &Path,
+    destination: &Path,
+    observe: impl FnMut(publication::Boundary, &Path) -> Result<()>,
+) -> Result<()> {
+    create_with_budget(
+        content_path,
+        destination,
+        CreationBudget::default(),
+        observe,
+    )
+}
+
+fn create_with_budget(
+    content_path: &Path,
+    destination: &Path,
+    mut budget: CreationBudget,
+    observe: impl FnMut(publication::Boundary, &Path) -> Result<()>,
+) -> Result<()> {
+    let mut inputs = Inputs::default();
+    let content = load_json_with_inputs(content_path, &mut inputs)?;
     let content = object(&content, &["sections"], &["language", "rtl"])?;
     let sections = content["sections"]
         .as_array()
@@ -419,8 +459,7 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
         .context("sections must contain 1 to 128 entries")?;
     let lang = selected_language(content.get("language"), "fa-IR")?;
     let rtl = boolean(content.get("rtl"), true)?;
-    let mut protected = vec![content_path.to_path_buf()];
-    let destination = publication::validate_destination(destination, &protected)?;
+    let destination = publication::validate_destination(destination, &inputs.paths())?;
     let root = content_path
         .canonicalize()?
         .parent()
@@ -428,6 +467,25 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
         .to_path_buf();
     let mut body = String::new();
     let mut members = default_parts()?;
+    for (_, data) in &members {
+        budget.member(data.len() as u64, true)?;
+    }
+    let body_overhead = xml_part("document", "<w:body></w:body>").len();
+    let types_overhead = format!(
+        "<Types xmlns=\"{C}\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Override PartName=\"/word/document.xml\" ContentType=\"{MAIN_TYPE}\"/></Types>"
+    ).len();
+    let relations_overhead = format!("<Relationships xmlns=\"{R}\"></Relationships>").len();
+    let root_relations = format!(
+        "<Relationships xmlns=\"{R}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
+    );
+    for size in [
+        body_overhead,
+        types_overhead,
+        relations_overhead,
+        root_relations.len(),
+    ] {
+        budget.member(size as u64, true)?;
+    }
     let mut overrides = String::new();
     let mut relations = String::new();
     for (part, _) in &members {
@@ -458,10 +516,12 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
             ),
             _ => bail!("unsupported embedded OOXML default part"),
         };
-        overrides.push_str(&format!(
-            "<Override PartName=\"/{part}\" ContentType=\"{content_type}\"/>"
-        ));
-        relations.push_str(&format!("<Relationship Id=\"rIdDefault{kind}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{}\"/>",&part[5..]));
+        budget.append(
+            &mut overrides,
+            &format!("<Override PartName=\"/{part}\" ContentType=\"{content_type}\"/>"),
+            types_overhead,
+        )?;
+        budget.append(&mut relations, &format!("<Relationship Id=\"rIdDefault{kind}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{}\"/>",&part[5..]), relations_overhead)?;
     }
     let mut image_count = 0;
     for (index, spec) in sections.iter().enumerate() {
@@ -494,9 +554,11 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
             } else {
                 "<w:p/>".to_owned()
             };
-            members.push((part.clone(), xml_part(tag, &story)));
-            overrides.push_str(&format!("<Override PartName=\"/{part}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>"));
-            relations.push_str(&format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{kind}{}.xml\"/>",index+1));
+            let data = xml_part(tag, &story);
+            budget.member(data.len() as u64, true)?;
+            members.push((part.clone(), data));
+            budget.append(&mut overrides, &format!("<Override PartName=\"/{part}\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml\"/>"), types_overhead)?;
+            budget.append(&mut relations, &format!("<Relationship Id=\"{id}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}\" Target=\"{kind}{}.xml\"/>",index+1), relations_overhead)?;
             section.push_str(&format!(
                 "<w:{kind}Reference w:type=\"default\" r:id=\"{id}\"/>"
             ));
@@ -511,7 +573,9 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
             .context("blocks must be an array of at most 10000 entries")?;
         for block in blocks {
             match block.get("type").and_then(Value::as_str) {
-                Some("paragraph") => body.push_str(&paragraph_xml(block, lang, rtl)?),
+                Some("paragraph") => {
+                    budget.append(&mut body, &paragraph_xml(block, lang, rtl)?, body_overhead)?
+                }
                 Some("table") => {
                     let table = object(block, &["type", "rows"], &["language", "rtl"])?;
                     let rows = table["rows"]
@@ -525,57 +589,64 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
                         .len();
                     let rtl = boolean(table.get("rtl"), rtl)?;
                     let lang = selected_language(table.get("language"), lang)?;
-                    body.push_str(&format!("<w:tbl><w:tblPr>{}<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>",on_off("bidiVisual",rtl)));
+                    budget.append(&mut body, &format!("<w:tbl><w:tblPr>{}<w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid>",on_off("bidiVisual",rtl)), body_overhead)?;
                     let cell_width = twips(width - left - right) / columns as u64;
                     for _ in 0..columns {
-                        body.push_str(&format!("<w:gridCol w:w=\"{cell_width}\"/>"));
+                        budget.append(
+                            &mut body,
+                            &format!("<w:gridCol w:w=\"{cell_width}\"/>"),
+                            body_overhead,
+                        )?;
                     }
-                    body.push_str("</w:tblGrid>");
+                    budget.append(&mut body, "</w:tblGrid>", body_overhead)?;
                     for row in rows {
                         let row = row
                             .as_array()
                             .filter(|a| a.len() == columns)
                             .context("table rows must be rectangular")?;
-                        body.push_str("<w:tr>");
+                        budget.append(&mut body, "<w:tr>", body_overhead)?;
                         for value in row {
-                            body.push_str(&format!("<w:tc><w:tcPr><w:tcW w:w=\"{cell_width}\" w:type=\"dxa\"/></w:tcPr>"));
-                            body.push_str(&paragraph_xml(value, lang, rtl)?);
-                            body.push_str("</w:tc>");
+                            budget.append(&mut body, &format!("<w:tc><w:tcPr><w:tcW w:w=\"{cell_width}\" w:type=\"dxa\"/></w:tcPr>"), body_overhead)?;
+                            budget.append(
+                                &mut body,
+                                &paragraph_xml(value, lang, rtl)?,
+                                body_overhead,
+                            )?;
+                            budget.append(&mut body, "</w:tc>", body_overhead)?;
                         }
-                        body.push_str("</w:tr>");
+                        budget.append(&mut body, "</w:tr>", body_overhead)?;
                     }
-                    body.push_str("</w:tbl>");
+                    budget.append(&mut body, "</w:tbl>", body_overhead)?;
                 }
                 Some("image") => {
                     let block = object(block, &["type", "path", "width_mm"], &[])?;
-                    let (path, data, pixels_w, pixels_h, extension) =
-                        image_asset(&root, &block["path"])?;
-                    protected.push(path);
+                    let (_path, data, pixels_w, pixels_h, extension) =
+                        image_asset(&root, &block["path"], &mut inputs, &mut budget)?;
                     let image_width = number(&block["width_mm"], 1., width - left - right)?;
                     let cx = (image_width * 36000.).round() as u64;
                     let cy = (cx as f64 * pixels_h as f64 / pixels_w as f64).round() as u64;
                     image_count += 1;
                     let part = format!("word/media/image{image_count}.{extension}");
                     members.push((part.clone(), data));
-                    relations.push_str(&format!("<Relationship Id=\"rIdImage{image_count}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{image_count}.{extension}\"/>"));
-                    body.push_str(&format!("<w:p><w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{image_count}\" name=\"Picture {image_count}\"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{image_count}\" name=\"image{image_count}.{extension}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdImage{image_count}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"));
+                    budget.append(&mut relations, &format!("<Relationship Id=\"rIdImage{image_count}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{image_count}.{extension}\"/>"), relations_overhead)?;
+                    budget.append(&mut body, &format!("<w:p><w:r><w:drawing><wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{image_count}\" name=\"Picture {image_count}\"/><wp:cNvGraphicFramePr/><a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\"><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:nvPicPr><pic:cNvPr id=\"{image_count}\" name=\"image{image_count}.{extension}\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rIdImage{image_count}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"), body_overhead)?;
                 }
                 _ => bail!("unsupported block type; use paragraph, table or image"),
             }
         }
         if index + 1 == sections.len() {
-            body.push_str(&section);
+            budget.append(&mut body, &section, body_overhead)?;
         } else {
-            body.push_str("<w:p><w:pPr>");
-            body.push_str(&section);
-            body.push_str("</w:pPr></w:p>");
+            budget.append(&mut body, "<w:p><w:pPr>", body_overhead)?;
+            budget.append(&mut body, &section, body_overhead)?;
+            budget.append(&mut body, "</w:pPr></w:p>", body_overhead)?;
         }
     }
     let types = format!(
         "<Types xmlns=\"{C}\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"png\" ContentType=\"image/png\"/><Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/><Override PartName=\"/word/document.xml\" ContentType=\"{MAIN_TYPE}\"/>{overrides}</Types>"
     );
     members.push(("[Content_Types].xml".into(), types.into_bytes()));
-    members.push(("_rels/.rels".into(),format!("<Relationships xmlns=\"{R}\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>").into_bytes()));
+    members.push(("_rels/.rels".into(), root_relations.into_bytes()));
     members.push((
         "word/_rels/document.xml.rels".into(),
         format!("<Relationships xmlns=\"{R}\">{relations}</Relationships>").into_bytes(),
@@ -584,23 +655,88 @@ pub fn create_document(content_path: &Path, destination: &Path) -> Result<()> {
         "word/document.xml".into(),
         xml_part("document", &format!("<w:body>{body}</w:body>")),
     ));
-    publication::validate_destination(&destination, &protected)?;
+    publication::validate_destination(&destination, &inputs.paths())?;
     let directory = tempfile::Builder::new()
         .prefix(".revayat-docx-")
         .tempdir_in(destination.parent().context("output has no parent")?)?;
     let staged = directory.path().join("created.docx");
     zip_members(&staged, &members)?;
     read_package(&staged)?;
-    publication::publish_files(
-        &[(staged, destination)],
-        &protected,
-        Some(128 * 1024 * 1024),
-    )
+    inputs.publish(&[(staged, destination)], Some(128 * 1024 * 1024), observe)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_budget_applies_to_real_creation_before_publication() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let input = fixture.path().join("content.json");
+        let output = fixture.path().join("prior.docx");
+        let mut spec = json!({"sections":[{"width_mm":210,"height_mm":297,
+            "margins_mm":{"top":15,"bottom":15,"left":15,"right":15},
+            "blocks":[{"type":"paragraph","text":"ordinary"}]}]});
+        let write_spec = |value: &Value| -> Result<()> {
+            fs::write(&input, serde_json::to_vec(value)?)?;
+            Ok(())
+        };
+        write_spec(&spec)?;
+        create_document(&input, &output)?;
+        let package = read_package(&output)?;
+        let member_count = package.members.len();
+        let total = package
+            .members
+            .iter()
+            .map(|member| member.data.len() as u64)
+            .sum();
+        let xml_limit = package
+            .members
+            .iter()
+            .filter(|member| member.name.ends_with(".xml") || member.name.ends_with(".rels"))
+            .map(|member| member.data.len())
+            .max()
+            .unwrap();
+        create_with_budget(
+            &input,
+            &output,
+            CreationBudget::reduced(member_count, total, xml_limit),
+            |_, _| Ok(()),
+        )?;
+        let reject = |budget: CreationBudget, cause: &str| -> Result<()> {
+            fs::write(&output, b"previous delivery")?;
+            let error = create_with_budget(&input, &output, budget, |_, _| Ok(())).unwrap_err();
+            assert!(error.to_string().contains(cause), "{error:#}");
+            assert_eq!(fs::read(&output)?, b"previous delivery");
+            Ok(())
+        };
+        reject(
+            CreationBudget::reduced(member_count - 1, MAX_TOTAL, MAX_XML),
+            "member count",
+        )?;
+        reject(CreationBudget::reduced(4096, 1, MAX_XML), "byte budget")?;
+        spec["sections"][0]["blocks"][0]["text"] = json!("&".repeat(xml_limit / 5 + 1));
+        write_spec(&spec)?;
+        reject(
+            CreationBudget::reduced(4096, MAX_TOTAL, xml_limit),
+            "XML part",
+        )?;
+        let image_path = fixture.path().join("figure.png");
+        image::RgbImage::from_pixel(3, 3, image::Rgb([1, 2, 3])).save(&image_path)?;
+        let image = json!({"type":"image","path":"figure.png","width_mm":10});
+        spec["sections"][0]["blocks"] = json!([image]);
+        write_spec(&spec)?;
+        create_document(&input, &output)?;
+        let total = read_package(&output)?
+            .members
+            .iter()
+            .map(|member| member.data.len() as u64)
+            .sum();
+        spec["sections"][0]["blocks"] = json!([image, image]);
+        write_spec(&spec)?;
+        reject(CreationBudget::reduced(4096, total, MAX_XML), "byte budget")?;
+        Ok(())
+    }
 
     #[test]
     fn rtl_and_persian_runs_default_to_vazirmatn_unless_overridden() {

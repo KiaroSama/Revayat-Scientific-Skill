@@ -43,3 +43,56 @@ fn failed_log_directory_falls_back_without_blocking_the_command() -> Result<()> 
     assert_eq!(fs::read(&blocked)?, b"existing content");
     Ok(())
 }
+
+#[test]
+fn source_closure_refuses_volume_root_cleanly() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("ok.tex");
+    fs::write(&source, "normal text")?;
+    for path in [dir.path().ancestors().last().unwrap(), dir.path(), &source] {
+        let out = Command::new(env!("CARGO_BIN_EXE_revayat-scientific"))
+            .arg("source-closure")
+            .arg(path)
+            .current_dir(dir.path())
+            .env("REVAYAT_LOG_DIR", dir.path())
+            .output()?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(!error.contains("panicked"), "{error}");
+        assert_eq!(out.status.success(), path == source, "{error}");
+    }
+    Ok(())
+}
+
+#[test]
+fn source_closure_many_fragments_stay_bounded() -> Result<()> {
+    use revayat_scientific::tex::source_closure;
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("root.tex");
+    fs::write(dir.path().join("child.tex"), "child \"quoted\"\n")?;
+    let repeated = "line\n\\input{child}\n".repeat(40);
+    fs::write(&root, &repeated)?;
+    let closure = source_closure(&root, None)?;
+    let mut expected = serde_json::to_vec_pretty(&serde_json::to_value(&closure)?)?;
+    expected.push(b'\n');
+    assert!(closure.segments.len() >= 40);
+    assert_eq!(closure.bounded_json(expected.len())?, expected);
+    assert!(closure.bounded_json(expected.len() - 1).is_err());
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_revayat-scientific"))
+            .arg("source-closure")
+            .arg(&root)
+            .current_dir(dir.path())
+            .env("REVAYAT_LOG_DIR", dir.path())
+            .output()
+    };
+    let small = run()?;
+    assert!(small.status.success(), "{:?}", small.stderr);
+    assert_eq!(small.stdout, expected);
+    // JSON escaping expands the repeated root snapshots past the worker limit.
+    fs::write(&root, format!("{}\n{repeated}", "\"".repeat(500_000)))?;
+    let large = run()?;
+    assert!(!large.status.success());
+    assert!(large.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&large.stderr).contains("source-closure JSON exceeds"));
+    Ok(())
+}

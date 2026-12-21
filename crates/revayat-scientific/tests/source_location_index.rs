@@ -187,6 +187,36 @@ fn test_repeated_protection_and_waiver_queries_use_snapshot_indexes() {
     assert_eq!(source.comments.as_ptr(), comments);
 }
 #[test]
+fn waiver_lookup_bounds_protected_span_visits() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("indexed.tex");
+    for count in [128, 256] {
+        let mut input = "قبل\n".to_owned();
+        for (i, newline) in ["\n", "\r", "\r\n"]
+            .into_iter()
+            .cycle()
+            .take(count)
+            .enumerate()
+        {
+            input.push_str(&format!("\\begin{{math}}% fa-lint: allow all{newline}123\\end{{math}} Bad{i}{newline}\\verb|% fa-lint: allow all| Literal{i}{newline}% fa-lint: allow arabic-letters{newline}Waived{i}{newline}متن{newline}Live{i}{newline}"));
+        }
+        fs::write(&path, input).unwrap();
+        let source = TexSource::load(&path).unwrap();
+        for prefix in ["Bad", "Literal", "Waived", "Live"] {
+            let hits: Vec<_> = source.text().match_indices(prefix).collect();
+            assert_eq!(hits.len(), count);
+            for (pos, _) in hits {
+                assert!(!source.inert(pos));
+                assert!(!source.is_protected(pos));
+                assert_eq!(source.suppressed(pos, "arabic-letters"), prefix == "Waived");
+            }
+        }
+        assert!(!source.inert(0));
+        assert!(!source.is_protected(0));
+        assert!(!source.suppressed(0, "all"));
+    }
+}
+#[test]
 fn test_newline_index_has_bounded_compact_storage() {
     let text = "\n".repeat(10000);
     let closure = simple(Path::new("dense.tex"), &text);

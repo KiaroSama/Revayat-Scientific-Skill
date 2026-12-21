@@ -79,6 +79,7 @@ pub fn ledger_records(text: &str, required: &[&str]) -> Result<Vec<Record>> {
         // rather than its normalized record-line counter (notably with CRLF).
         let data_start = start + raw.len() - raw.trim_start_matches(['\r', '\n']).len();
         let line = (newlines.partition_point(|offset| *offset < data_start) + 1) as u64;
+        let raw = &text[data_start..end];
         if raw.trim_start_matches(' ').starts_with('#')
             || raw.trim_matches([' ', '\r', '\n']).is_empty()
         {

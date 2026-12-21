@@ -120,3 +120,52 @@ fn substituted_pdf_with_equal_geometry_preserves_previous_delivery() {
     assert_eq!(fs::read(&fixture.source).unwrap(), original);
     assert_eq!(fs::read_dir(fixture.temp.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn bulk_pdf_reads_parse_each_page_once() {
+    for count in [8, 16] {
+        let f = common::Fixture::new();
+        let mut d = common::document(count);
+        let page = common::pages(&d)[1];
+        d.get_object_mut(page)
+            .unwrap()
+            .as_dict_mut()
+            .unwrap()
+            .set("Rotate", 90);
+        f.save(d);
+        let mut seen = Vec::new();
+        pdf::extract_text_observed(&f.source, &f.output, |page| {
+            seen.push(page);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, (1..=count).collect::<Vec<_>>());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(&f.output).unwrap()).unwrap();
+        let d = pdf::open_pdf(&f.source, false).unwrap();
+        for ((id, g), row) in pdf::page_ids(&d)
+            .unwrap()
+            .into_iter()
+            .zip(pdf::geometry(&d).unwrap())
+            .zip(saved["pages"].as_array().unwrap())
+        {
+            assert_eq!(row["text"], pdf::page_text(&d, g.page).unwrap());
+            assert_eq!(
+                row["source_stream_text"],
+                revayat_scientific::pdf_content::stored_page_text(&d, id).unwrap()
+            );
+            assert_eq!(row["rect"], serde_json::json!(g.rect));
+        }
+        let before = fs::read(&f.output).unwrap();
+        assert!(
+            pdf::extract_text_observed(&f.source, &f.output, |i| {
+                if i == count {
+                    f.save(common::document(1));
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(&f.output).unwrap(), before);
+    }
+}

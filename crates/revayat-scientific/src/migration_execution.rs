@@ -237,7 +237,7 @@ fn failure_summary(error: &anyhow::Error, depth: usize) -> String {
         let message = cause.to_string();
         for (text, category) in [
             ("cannot start owned external tool", "spawn"),
-            ("cannot start Unix runtime companion", "companion-spawn"),
+            ("cannot start Unix process owner", "companion-spawn"),
             ("owned external tool is missing", "missing-tool"),
             ("ownership protocol deadline exceeded", "transport-deadline"),
             ("ownership protocol disconnected", "transport-disconnected"),

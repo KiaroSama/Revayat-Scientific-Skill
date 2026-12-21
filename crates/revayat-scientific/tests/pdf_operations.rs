@@ -19,6 +19,10 @@ use table_fixture::signed_table;
 fn fields(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     v.as_object().unwrap().clone()
 }
+
+#[path = "support/pdf_form_values.rs"]
+mod form_values;
+
 #[test]
 fn test_fill_zero_false_preserves_source_and_geometry() {
     let x = Fixture::new();
@@ -648,5 +652,54 @@ fn persian_form_appearance_is_shaped_embedded_and_logical() {
     assert_ne!(
         pictures[0], pictures[1],
         "combining marks must change the real painted appearance"
+    );
+}
+
+#[test]
+fn merge_stops_at_first_aggregate_overflow() {
+    let f = Fixture::new();
+    f.save(document(1));
+    f.previous();
+    let list = vec![f.source.clone(); 3];
+    let objects = p::open_pdf(&f.source, false).unwrap().objects.len();
+    for limits in [
+        p::AdmissionLimits {
+            max_pages: 1,
+            ..Default::default()
+        },
+        p::AdmissionLimits {
+            max_objects: objects + 2,
+            ..Default::default()
+        },
+    ] {
+        let mut admitted = 0;
+        assert!(
+            p::merge_pdfs_with_limits(&list, &f.output, limits, |phase, _| {
+                if phase == p::PdfBoundary::SourceCaptured {
+                    admitted += 1;
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(admitted, 2);
+        f.preserved();
+    }
+    p::merge_pdfs_with_limits(
+        &list,
+        &f.output,
+        p::AdmissionLimits {
+            max_pages: 3,
+            max_objects: objects * 3 + 2,
+            ..Default::default()
+        },
+        |_, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        p::geometry(&p::open_pdf(&f.output, false).unwrap())
+            .unwrap()
+            .len(),
+        3
     );
 }

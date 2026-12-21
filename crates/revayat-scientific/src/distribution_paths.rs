@@ -2,11 +2,12 @@
 use crate::identity::{is_link, path_object_id};
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     fs,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
+use unicode_casefold::UnicodeCaseFold;
 
 pub fn key(path: &Path) -> String {
     let value = path.to_string_lossy().replace('\\', "/");
@@ -17,6 +18,9 @@ pub fn key(path: &Path) -> String {
     };
     value.to_lowercase().replace('ß', "ss").replace('ς', "σ")
 }
+pub(crate) fn collision_key(path: &Path) -> String {
+    key(path).case_fold().collect()
+}
 pub fn absolute(path: &Path) -> Result<PathBuf> {
     ensure!(
         !path.components().any(|p| p == Component::ParentDir),
@@ -25,7 +29,7 @@ pub fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(std::path::absolute(path)?)
 }
 pub fn overlaps(left: &Path, right: &Path) -> bool {
-    let (a, b) = (key(left), key(right));
+    let (a, b) = (collision_key(left), collision_key(right));
     a == b
         || a.starts_with(&(b.trim_end_matches('/').to_owned() + "/"))
         || b.starts_with(&(a.trim_end_matches('/').to_owned() + "/"))
@@ -45,8 +49,11 @@ pub fn directory_path(path: &Path) -> Result<PathBuf> {
             for sibling in fs::read_dir(parent)? {
                 let sibling = sibling?.path();
                 ensure!(
-                    key(&sibling) != key(part) || sibling.file_name() == part.file_name(),
-                    "case-colliding distribution path"
+                    collision_key(&sibling) != collision_key(part)
+                        || sibling.file_name() == part.file_name(),
+                    "case-colliding distribution paths: {} and {}",
+                    sibling.display(),
+                    part.display()
                 );
             }
         }
@@ -366,12 +373,15 @@ pub fn protected_location(
     Ok(destination)
 }
 pub fn distinct_targets(targets: &[PathBuf]) -> Result<()> {
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     for (position, target) in targets.iter().enumerate() {
-        ensure!(
-            seen.insert(key(target)),
-            "duplicate or case-colliding installation targets"
-        );
+        if let Some(previous) = seen.insert(collision_key(target), target) {
+            anyhow::bail!(
+                "duplicate or case-colliding installation targets: {} and {}",
+                previous.display(),
+                target.display()
+            );
+        }
         ensure!(
             targets[..position].iter().all(|p| !overlaps(p, target)),
             "nested installation targets"

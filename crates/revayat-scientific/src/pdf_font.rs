@@ -27,6 +27,17 @@ struct Line {
     width: f64,
     rtl: bool,
 }
+fn cluster_end(boundaries: &[usize], start: usize, mut probe: impl FnMut()) -> Result<usize> {
+    let index = boundaries.partition_point(|&offset| {
+        probe();
+        offset <= start
+    });
+    boundaries
+        .get(index)
+        .copied()
+        .context("no end for shaping cluster")
+}
+
 fn shape(text: &str, size: f64) -> Result<(Vec<Line>, BTreeMap<u16, String>)> {
     let face = harfrust::Font::new(REGULAR, 0).context("bundled shaping font invalid")?;
     let scale = size / f64::from(face.units_per_em());
@@ -71,10 +82,7 @@ fn shape(text: &str, size: f64) -> Result<(Vec<Line>, BTreeMap<u16, String>)> {
                         "form value contains a glyph absent from bundled Vazirmatn"
                     );
                     let start = info.cluster as usize;
-                    let end = *clusters
-                        .iter()
-                        .find(|&&c| c > start)
-                        .unwrap_or(&input.len());
+                    let end = cluster_end(&clusters, start, || {})?;
                     let chars = input
                         .get(start..end)
                         .context("invalid shaping cluster boundary")?;
@@ -96,7 +104,11 @@ fn shape(text: &str, size: f64) -> Result<(Vec<Line>, BTreeMap<u16, String>)> {
     }
     Ok((lines, mapping))
 }
-fn embed(doc: &mut Document, mapping: &BTreeMap<u16, String>) -> Result<ObjectId> {
+fn embed(
+    doc: &mut Document,
+    mapping: &BTreeMap<u16, String>,
+    program: &mut Option<ObjectId>,
+) -> Result<ObjectId> {
     let face = read_fonts::FontRef::new(REGULAR)?;
     let head = face.head()?;
     let hhea = face.hhea()?;
@@ -104,10 +116,12 @@ fn embed(doc: &mut Document, mapping: &BTreeMap<u16, String>) -> Result<ObjectId
     let hmtx = face.hmtx()?;
     let scale = 1000. / f64::from(head.units_per_em());
     let number = |v: i16| Object::Real((f64::from(v) * scale) as f32);
-    let file = doc.add_object(Stream::new(
-        dictionary! {"Length1"=>REGULAR.len()as i64},
-        REGULAR.to_vec(),
-    ));
+    let file = *program.get_or_insert_with(|| {
+        doc.add_object(Stream::new(
+            dictionary! {"Length1"=>REGULAR.len()as i64},
+            REGULAR.to_vec(),
+        ))
+    });
     let descriptor=doc.add_object(dictionary!{"Type"=>"FontDescriptor","FontName"=>"Vazirmatn","Flags"=>32,"FontBBox"=>vec![number(head.x_min()),number(head.y_min()),number(head.x_max()),number(head.y_max())],"ItalicAngle"=>0,"Ascent"=>number(hhea.ascender().to_i16()),"Descent"=>number(hhea.descender().to_i16()),"CapHeight"=>number(os2.s_cap_height().unwrap_or(hhea.ascender().to_i16())),"StemV"=>80,"FontFile2"=>file});
     let mut widths = Vec::new();
     for &gid in mapping.keys() {
@@ -143,10 +157,19 @@ pub fn appearance(
     width: f64,
     height: f64,
 ) -> Result<(ObjectId, Vec<Operation>)> {
+    shared_appearance(doc, text, width, height, &mut None)
+}
+pub(crate) fn shared_appearance(
+    doc: &mut Document,
+    text: &str,
+    width: f64,
+    height: f64,
+    program: &mut Option<ObjectId>,
+) -> Result<(ObjectId, Vec<Operation>)> {
     let line_count = text.split('\n').count();
     let size = (height / (line_count as f64 * 1.25)).clamp(4., 12.);
     let (lines, mapping) = shape(text, size)?;
-    let font = embed(doc, &mapping)?;
+    let font = embed(doc, &mapping, program)?;
     let mut operations = vec![
         Operation::new("q", vec![]),
         Operation::new(
@@ -212,4 +235,25 @@ pub fn appearance(
         Operation::new("Q", vec![]),
     ]);
     Ok((font, operations))
+}
+
+#[test]
+fn shaping_cluster_lookup_preserves_marks_unit() {
+    for text in ["مُهر 12", "A\u{301}BA", "آزمون test", &"متن".repeat(512)] {
+        let mut boundaries = text.char_indices().map(|(i, _)| i).collect::<Vec<_>>();
+        boundaries.push(text.len());
+        for &start in boundaries
+            .iter()
+            .rev()
+            .skip(1)
+            .chain(boundaries.iter().take(2))
+        {
+            let mut comparisons = 0;
+            let end = cluster_end(&boundaries, start, || comparisons += 1).unwrap();
+            let old = boundaries.iter().copied().find(|&i| i > start).unwrap();
+            assert_eq!(&text[start..old], &text[start..end]);
+            assert!(comparisons <= boundaries.len().ilog2() + 2);
+        }
+        assert!(cluster_end(&boundaries, text.len(), || {}).is_err());
+    }
 }

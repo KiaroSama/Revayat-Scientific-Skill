@@ -56,6 +56,7 @@ pub fn iter_images(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Boundary {
     BeforeEncode,
+    AfterEncode,
     BeforeInputCheck,
     Publication(publication::Boundary),
 }
@@ -135,6 +136,13 @@ pub fn prepare(paths: &[PathBuf], invert_dark: bool) -> Result<usize> {
 
 fn load_for_preparation(source: &Path, invert_dark: bool) -> Result<(Raster, bool)> {
     let raster = load(source, invert_dark)?;
+    ensure!(
+        source
+            .extension()
+            .and_then(image::ImageFormat::from_extension)
+            == Some(raster.format),
+        "file extension disagrees with the decoded image format"
+    );
     let invert = invert_dark && {
         let (mean, black) = stats(&raster);
         mean < 120. && black >= 0.5
@@ -145,11 +153,30 @@ fn load_for_preparation(source: &Path, invert_dark: bool) -> Result<(Raster, boo
 pub fn prepare_observed(
     paths: &[PathBuf],
     invert_dark: bool,
+    observe: impl FnMut(Boundary, &Path) -> Result<()>,
+) -> Result<usize> {
+    prepare_inventory(&iter_images(paths)?, invert_dark, observe)
+}
+#[doc(hidden)]
+pub fn prepare_batch_observed(
+    paths: &[PathBuf],
+    invert_dark: bool,
+    admitted: impl FnOnce(&[PathBuf]) -> Result<()>,
+) -> Result<(usize, usize)> {
+    let files = iter_images(paths)?;
+    admitted(&files)?;
+    let n = prepare_inventory(&files, invert_dark, |_, _| Ok(()))?;
+    Ok((n, files.len() - n))
+}
+pub(super) fn prepare_inventory(
+    files: &[PathBuf],
+    invert_dark: bool,
     mut observe: impl FnMut(Boundary, &Path) -> Result<()>,
 ) -> Result<usize> {
-    let files = iter_images(paths)?
-        .into_iter()
-        .map(|path| publication::absolute(&path))
+    ensure!(!files.is_empty(), "no images");
+    let files = files
+        .iter()
+        .map(|path| publication::absolute(path))
         .collect::<Result<Vec<_>>>()?;
     let mut names = HashSet::new();
     let mut plan = Vec::new();
@@ -159,16 +186,11 @@ pub fn prepare_observed(
         let in_place = source
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("png"));
-        let (raster, invert) = load_for_preparation(source, invert_dark)?;
-        inputs.insert(source.clone(), Some(raster.source.clone()));
-        if in_place
-            && !invert
-            && !raster.alpha
-            && raster.mode == "Rgb8"
-            && raster.orientation == Orientation::NoTransforms
-        {
-            continue;
-        }
+        plain_path(source)?;
+        inputs.insert(
+            source.clone(),
+            Some(identity::file_identity(source, Some(MAX_IMAGE_BYTES))?),
+        );
         let destination = if in_place {
             source.clone()
         } else {
@@ -178,23 +200,6 @@ pub fn prepare_observed(
             names.insert(destination.to_string_lossy().to_lowercase()),
             "image destination collision"
         );
-        for sibling in fs::read_dir(
-            destination
-                .parent()
-                .context("image destination parent missing")?,
-        )? {
-            let p = sibling?.path();
-            ensure!(
-                p == destination
-                    || p.file_name().unwrap().to_string_lossy().to_lowercase()
-                        != destination
-                            .file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .to_lowercase(),
-                "case-insensitive image destination collision"
-            );
-        }
         let destination = publication::validate_destination(
             &destination,
             &files
@@ -209,6 +214,28 @@ pub fn prepare_observed(
         );
         if !in_place {
             inputs.insert(destination.clone(), None);
+        }
+        plan.push((source.clone(), destination, in_place));
+    }
+    let mut dirs = Vec::new();
+    let mut entries = Vec::new();
+    let mut stages = BTreeMap::new();
+    let mut protected = files.clone();
+    let mut prepared = 0;
+    for (source, dest, in_place) in &plan {
+        let in_place = *in_place;
+        let (raster, invert) = load_for_preparation(source, invert_dark)?;
+        ensure!(
+            inputs[source].as_ref() == Some(&raster.source),
+            "image changed since batch admission"
+        );
+        if in_place
+            && !invert
+            && !raster.alpha
+            && raster.mode == "Rgb8"
+            && raster.orientation == Orientation::NoTransforms
+        {
+            continue;
         }
         let backup = if in_place {
             let backup = source.with_file_name(format!(
@@ -233,13 +260,7 @@ pub fn prepare_observed(
         } else {
             None
         };
-        plan.push((source.clone(), destination, backup, raster, invert));
-    }
-    let mut dirs = Vec::new();
-    let mut entries = Vec::new();
-    let mut stages = BTreeMap::new();
-    let mut protected = files.clone();
-    for (source, dest, backup, raster, invert) in &plan {
+        prepared += 1;
         let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
         let private = {
@@ -255,8 +276,11 @@ pub fn prepare_observed(
         fs::set_permissions(dir.path(), private)?;
         let stage = dir.path().join("figure.png");
         observe(Boundary::BeforeEncode, source)?;
-        stages.insert(stage.clone(), write_png(raster, &stage, *invert)?);
-        if let Some(backup) = backup {
+        stages.insert(stage.clone(), write_png(&raster, &stage, invert)?);
+        let fingerprint = raster.source;
+        drop(raster.pixels);
+        observe(Boundary::AfterEncode, source)?;
+        if let Some(backup) = &backup {
             protected.retain(|p| p != source);
             if inputs
                 .get(backup)
@@ -266,17 +290,17 @@ pub fn prepare_observed(
                 protected.push(backup.clone());
             } else {
                 let original = dir.path().join("original");
-                let mut output = raster.source.create_file(&original)?;
+                let mut output = fingerprint.create_file(&original)?;
                 let count = std::io::copy(
-                    &mut fs::File::open(source)?.take(raster.source.size.saturating_add(1)),
+                    &mut fs::File::open(source)?.take(fingerprint.size.saturating_add(1)),
                     &mut output,
                 )?;
                 #[cfg(unix)]
-                raster.source.restore_mode(&output)?;
+                fingerprint.restore_mode(&output)?;
                 drop(output);
                 let copied = identity::file_identity(&original, Some(MAX_IMAGE_BYTES))?;
                 ensure!(
-                    count == raster.source.size && copied.same_bytes_and_mode(&raster.source),
+                    count == fingerprint.size && copied.same_bytes_and_mode(&fingerprint),
                     "source changed during original backup"
                 );
                 stages.insert(original.clone(), copied);
@@ -335,7 +359,7 @@ pub fn prepare_observed(
             },
         )?;
     }
-    Ok(plan.len())
+    Ok(prepared)
 }
 
 #[cfg(test)]
@@ -345,8 +369,14 @@ mod tests {
 
     #[test]
     fn plain_preparation_matches_eager_reference() -> Result<()> {
-        let measure = std::env::var("REVAYAT_BENCH_FIGURES").as_deref() == Ok("1");
-        let layout = if measure { (4096, 3072) } else { (96, 72) };
+        let receipt = (std::env::var("REVAYAT_BENCH_FIGURES").as_deref() == Ok("1"))
+            .then(|| std::env::var("REVAYAT_FIGURE_BENCH_RECEIPT").map(PathBuf::from))
+            .transpose()?;
+        let layout = if receipt.is_some() {
+            (4096, 3072)
+        } else {
+            (96, 72)
+        };
         let fixture = tempfile::Builder::new()
             .prefix(".revayat-image-check-")
             .tempdir_in(std::env::current_dir()?)?;
@@ -389,14 +419,14 @@ mod tests {
         assert!(!load_for_preparation(&dark, false)?.1);
         assert!(load_for_preparation(&dark, true)?.1);
 
-        if measure {
+        if let Some(receipt) = receipt {
             let timed = |operation: &dyn Fn() -> Result<(Raster, bool)>| -> Result<_> {
                 let start = Instant::now();
                 let output = operation()?;
-                Ok((output, start.elapsed().as_micros()))
+                Ok((output, u64::try_from(start.elapsed().as_micros())?))
             };
-            let (mut before, mut after) = (Vec::new(), Vec::new());
-            for run in 0..7 {
+            let mut samples = [(0, 0); 7];
+            for (run, pair) in samples.iter_mut().enumerate() {
                 let ((old, old_time), (new, new_time)) = if run % 2 == 0 {
                     (timed(&eager)?, timed(&optimized)?)
                 } else {
@@ -404,11 +434,39 @@ mod tests {
                     (timed(&eager)?, new)
                 };
                 check(&old, &new);
-                before.push(old_time);
-                after.push(new_time);
+                ensure!(
+                    old_time > 0 && new_time > 0,
+                    "figure benchmark measured zero time"
+                );
+                *pair = (old_time, new_time);
             }
+            let mut before = samples.map(|(baseline, _)| baseline);
+            let mut after = samples.map(|(_, optimized)| optimized);
             before.sort_unstable();
             after.sort_unstable();
+            let report = serde_json::json!({
+                "schema_version": 1,
+                "benchmark": "figure-admission",
+                "repository": std::env::var("GITHUB_REPOSITORY")?,
+                "commit": std::env::var("GITHUB_SHA")?,
+                "run_id": std::env::var("GITHUB_RUN_ID")?,
+                "run_attempt": std::env::var("GITHUB_RUN_ATTEMPT")?,
+                "job": std::env::var("GITHUB_JOB")?,
+                "width": layout.0,
+                "height": layout.1,
+                "byte_parity": true,
+                "pairs_us": samples.map(|(baseline, optimized)| serde_json::json!({
+                    "baseline": baseline,
+                    "optimized": optimized
+                })),
+                "median_us": { "baseline": before[3], "optimized": after[3] }
+            });
+            fs::create_dir(
+                receipt
+                    .parent()
+                    .context("figure benchmark receipt has no parent")?,
+            )?;
+            serde_json::to_writer(fs::File::create_new(receipt)?, &report)?;
             println!(
                 "figure-admission {}x{} byte-parity=true baseline_us={before:?} optimized_us={after:?} baseline_median_us={} optimized_median_us={}",
                 layout.0, layout.1, before[3], after[3]

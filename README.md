@@ -118,11 +118,13 @@ Use `--help` on each command for its exact schema. Keep job sources, ledgers, fi
 
 ## Without a shell
 
-Give the host agent this repository or the generated `.skill` archive, then ask it to follow all nine stages in [SKILL.md](skills/revayat-scientific/SKILL.md). A host with file tools can translate and maintain ledgers; executable checks require an available native executable and their listed external tools. Report unavailable checks accurately.
+Give the host agent this repository or the generated `.skill` archive, then ask it to follow the nine operating steps in [SKILL.md](skills/revayat-scientific/SKILL.md). A host with file tools can translate and maintain ledgers. Executable checks require the native executable and the listed external tools. Report unavailable checks accurately.
 
 ## How it works
 
 ### Six-stage multi-agent workflow
+
+Operating steps 1–4 prepare the source and assets. Step 5 covers workflow stages 1–2. Steps 6–9 cover stages 3–6. Obtain the user's consent before delegating work.
 
 1. Translate from the source with a locked glossary and flag ambiguous passages.
 2. Set the draft in Vazirmatn. Preserve figures, equations, tables and page geometry.
@@ -143,17 +145,27 @@ Mechanical checks do not certify scientific accuracy, every PDF viewer, arbitrar
 - [Architecture](docs/architecture.md)
 - [Installation integrity](docs/installation-integrity.md)
 - [Security testing](docs/security-testing.md)
-- [Nine-stage skill](skills/revayat-scientific/SKILL.md)
+- [Nine-step skill guide](skills/revayat-scientific/SKILL.md)
 - [PDF output](skills/revayat-scientific/references/pdf-output.md)
 - [DOCX](skills/revayat-scientific/references/docx.md) and [PDF operations](skills/revayat-scientific/references/pdf-processing.md)
 
 ## Development
 
-Dispatch CI on the pushed revision with the full base SHA. Gitleaks runs automatically on every branch and tag push. Combined Linux function coverage must exceed 85%. See [development and verification](docs/development.md).
+### Local maintainer checks
 
 ```console
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked -p revayat-scientific --test distribution_package -- host_guides_describe_one_executable --test-threads=1
+```
+
+### Hosted verification
+
+Run complete suites, coverage, benchmarks and release builds in hosted CI.
+
+Dispatch CI on the pushed revision with the full base SHA. Gitleaks runs automatically on every branch and tag push. Combined Linux function coverage must exceed 85%. See [development and verification](docs/development.md).
+
+```console
 cargo build --locked --workspace --all-targets
 cargo build --locked --release --workspace --bins
 cargo run --locked --bin revayat-test-runner -- --tier portable --profile debug --output execution/portable-debug.json --timeout 1800

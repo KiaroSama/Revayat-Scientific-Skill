@@ -3,7 +3,7 @@ name: revayat-scientific
 description: Translate scientific papers, theses, scholarly books and technical documentation from any source language into accurate Persian, with source-language review and natural scholarly register. Preserve claims, equations, citations, page dimensions and image fidelity; deliver editable sources and a verified PDF. Use for scientific Persian translation or review (فارسی).
 license: GPL-3.0-or-later
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, Task, Agent, AskUserQuestion
-metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.6.0","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
+metadata: {"homepage":"https://github.com/KiaroSama/Revayat-Scientific-Skill","runtime":"native Rust executable 2.7.0","dependencies":"Optional native render/verification tools; see references/pdf-output.md"}
 ---
 
 # Revayat Scientific — scientific documents into Persian
@@ -150,11 +150,16 @@ The report is JSON and records native tool discovery. Availability does not prov
 | --- | --- |
 | Native executable does not run | Obtain/build the executable for this operating system before continuing |
 | Native document helper unavailable | Verify the executable and use `--help` for supported operations |
-| Local Linux Docker/Podman toolchain image with effective resource controls ready | TeX output is available through the isolated toolchain; native XeLaTeX alone is not readiness |
-| Sandboxed Edge / Chrome / Chromium available | HTML rendering is available when selected |
+| Local Linux Docker/Podman toolchain image with effective resource controls ready | `tex` output is available through the isolated toolchain |
+| Sandboxed Edge / Chrome / Chromium available | HTML rendering is available through `chromium` |
+| Configured Linux Docker/Podman document image with WeasyPrint and effective resource controls | HTML rendering is available through the isolated `weasyprint` engine after the build's readiness probe |
 | No PDF engine | Text work can continue; PDF delivery remains unperformed |
 | Default Persian font | Use the bundled Western-digit `Vazirmatn` v33.003 (SIL OFL 1.1) for HTML/PDF, XeLaTeX and Persian/RTL DOCX runs unless the user specifies another font. Run `revayat-scientific fonts --offline <dir>` to unpack it without a download. |
 | Poppler unavailable | PDF verification cannot be claimed complete |
+
+Automatic HTML rendering prefers Chromium and selects WeasyPrint if Chromium is
+unavailable and the isolated engine is ready. Set `--engine weasyprint` to choose
+only that route. Check the actual rendered PDF before claiming verified delivery.
 
 The executable embeds `Vazirmatn-Regular.ttf`, `Vazirmatn-Bold.ttf` and
 `OFL.txt` from `crates/revayat-scientific/assets/fonts/`. Extract to `WORK/fonts/`

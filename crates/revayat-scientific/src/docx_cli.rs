@@ -38,17 +38,16 @@ pub fn cli(args: &[String]) -> Result<i32> {
     )?;
     let result = (|| -> Result<()> {
         match parsed.command {
-            Command::Inspect { input, output } => {
-                write_report(&inspect_package(&input)?, &output, &input)
-            }
+            Command::Inspect { input, output } => inputs::inspect_and_write_report(&input, &output),
             Command::Edit {
                 input,
                 output,
                 patch,
             } => {
                 publication::validate_destination(&output, &[input.clone(), patch.clone()])?;
-                let patches = load_json(&patch)?;
-                edit_package(&input, &output, &patches, &[patch])
+                let mut inputs = Inputs::default();
+                let patches = create::load_json_with_inputs(&patch, &mut inputs)?;
+                edit_with_inputs(&input, &output, &patches, inputs, |_| Ok(()))
             }
             Command::Create { input, output } => create_document(&input, &output),
             Command::Validate { input } => require_editable(&read_package(&input)?.unsupported),

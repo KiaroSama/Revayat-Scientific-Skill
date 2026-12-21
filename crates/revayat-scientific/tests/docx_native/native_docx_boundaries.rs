@@ -180,3 +180,106 @@ fn content_and_image_aliases_and_unsafe_image_paths_preserve_inputs() {
     }
     f.clean();
 }
+
+#[test]
+fn docx_rejects_late_input_change() {
+    let f = Fixture::new();
+    let patch_path = f.root.join("patch.json");
+    let patches = patch("Original text", "Changed");
+    for boundary in [
+        Boundary::BeforeCommit,
+        Boundary::BeforeReplace,
+        Boundary::AfterCommit,
+        Boundary::BeforeFinalize,
+    ] {
+        for source in [&f.source, &patch_path] {
+            f.base();
+            fs::write(&patch_path, serde_json::to_vec(&patches).unwrap()).unwrap();
+            fs::write(&f.output, b"previous delivery").unwrap();
+            let result = d::edit_package_observed(
+                &f.source,
+                &f.output,
+                &patches,
+                std::slice::from_ref(&patch_path),
+                |event| {
+                    if matches!(event, d::EditEvent::Publication { boundary: observed, .. } if observed == boundary)
+                    {
+                        fs::write(source, b"external revision")?;
+                    }
+                    Ok(())
+                },
+            );
+            assert!(result.is_err(), "{boundary:?} {source:?}");
+            assert_eq!(fs::read(source).unwrap(), b"external revision");
+            assert_eq!(fs::read(&f.output).unwrap(), b"previous delivery");
+            f.clean();
+        }
+    }
+    f.base();
+    d::edit_package(&f.source, &f.output, &patches, &[]).unwrap();
+    let content_path = f.root.join("content.json");
+    let figure = f.root.join("figure.png");
+    let mut specification = content(json!({"text":"Scientific text"}));
+    specification["sections"][0]["blocks"] =
+        json!([{"type":"image","path":"figure.png","width_mm":10}]);
+    for source in [&content_path, &figure] {
+        image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))
+            .save(&figure)
+            .unwrap();
+        fs::write(&content_path, serde_json::to_vec(&specification).unwrap()).unwrap();
+        fs::write(&f.output, b"previous delivery").unwrap();
+        assert!(
+            d::create_document_observed(&content_path, &f.output, |boundary, _| {
+                if boundary == Boundary::BeforeFinalize {
+                    fs::write(source, b"external revision")?;
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(fs::read(source).unwrap(), b"external revision");
+        assert_eq!(fs::read(&f.output).unwrap(), b"previous delivery");
+    }
+    image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3]))
+        .save(&figure)
+        .unwrap();
+    fs::write(&content_path, serde_json::to_vec(&specification).unwrap()).unwrap();
+    d::create_document(&content_path, &f.output).unwrap();
+    let report = d::inspect_package(&f.source).unwrap();
+    let report_output = f.root.join("report.json");
+    fs::write(&report_output, b"prior report").unwrap();
+    assert!(
+        d::write_report_observed(&report, &report_output, &f.source, |boundary, _| {
+            if boundary == Boundary::BeforeFinalize {
+                fs::write(&f.source, b"external revision")?;
+            }
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&report_output).unwrap(), b"prior report");
+    assert_eq!(fs::read(&f.source).unwrap(), b"external revision");
+    f.base();
+    d::write_report(&report, &report_output, &f.source).unwrap();
+    f.clean();
+}
+
+#[test]
+fn creation_limits_apply_before_zip() {
+    let f = Fixture::new();
+    let input = f.root.join("content.json");
+    fs::write(&f.output, b"previous delivery").unwrap();
+    let mut spec = content(json!({"text":"ordinary text"}));
+    // Escape expansion exceeds the XML limit even though the input fits in 8 MiB.
+    let runs = vec![json!({"text":"&".repeat(100_000)}); 35];
+    spec["sections"][0]["blocks"] = json!([{"type":"paragraph","runs":runs}]);
+    fs::write(&input, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let err = d::create_document(&input, &f.output).unwrap_err();
+    assert!(err.to_string().contains("16 MiB"), "{err:#}");
+    assert_eq!(fs::read(&f.output).unwrap(), b"previous delivery");
+    f.clean();
+    let spec = content(json!({"text":"ordinary text"}));
+    fs::write(&input, serde_json::to_vec(&spec).unwrap()).unwrap();
+    d::create_document(&input, &f.output).unwrap();
+    assert!(d::inspect_package(&f.output).is_ok());
+}

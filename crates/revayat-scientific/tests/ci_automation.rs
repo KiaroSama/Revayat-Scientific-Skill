@@ -4,6 +4,11 @@ use revayat_scientific::{
 };
 use std::{fs, path::Path, time::Duration};
 
+#[path = "support/ci_automation_bench_receipt.rs"]
+mod bench_receipt;
+#[path = "support/ci_automation_scanner_cache.rs"]
+mod scanner_cache;
+
 fn bounded(mut spec: CommandSpec) -> runtime::CommandOutput {
     spec.timeout = Duration::from_secs(30);
     spec.max_output = 1024 * 1024;
@@ -578,11 +583,6 @@ fn runtime_consumers_build_the_cli_and_publish_only_standalone_artifacts() {
     assert_eq!(
         workflow["jobs"]["publish-badges"]["permissions"]["pages"],
         "write"
-    );
-    assert!(
-        steps
-            .iter()
-            .any(|s| s["env"]["REVAYAT_BENCH_FIGURES"] == "1")
     );
 }
 

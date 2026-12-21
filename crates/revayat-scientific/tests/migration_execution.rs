@@ -7,6 +7,9 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
 
+#[path = "support/migration_report_checks.rs"]
+mod report_checks;
+
 fn expected() -> BTreeSet<String> {
     BTreeSet::from(["case::one".into(), "case::two".into()])
 }
@@ -590,7 +593,11 @@ fn every_required_os_profile_and_native_slot_is_mandatory() {
         ("native", "linux", "linux-security"),
         ("native", "windows", "windows-security"),
     ] {
-        let mut value = report();
+        let mut value = if tier == "scientific" {
+            report_checks::scientific_report(platform)
+        } else {
+            report()
+        };
         value.tier = tier.into();
         value.platform = platform.into();
         value.job = job.into();

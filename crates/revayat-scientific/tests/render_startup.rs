@@ -74,29 +74,9 @@ fn stderr_flood_fails_closed_without_unbounded_capture_or_pipe_deadlock() -> Res
     Ok(())
 }
 
-fn exited(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
-        text.is_empty()
-            || text
-                .rsplit_once(") ")
-                .is_some_and(|(_, tail)| tail.starts_with('Z'))
-    }
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        let output = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", &pid.to_string()])
-            .output()
-            .unwrap();
-        let state = String::from_utf8_lossy(&output.stdout);
-        state.trim().is_empty() || state.trim().starts_with('Z')
-    }
-    #[cfg(windows)]
-    {
-        revayat_scientific::windows_security::native::process_exited(pid).unwrap()
-    }
-}
+#[path = "support/process_observation.rs"]
+mod process_observation;
+use process_observation::exited;
 
 #[test]
 fn launcher_exit_reaps_descendant_holding_stderr_before_reader_join() -> Result<()> {
@@ -196,13 +176,17 @@ fn inherited_runtime_group_reaps_pipe_holder_without_reader_join_deadlock() -> R
 fn successful_fake_protocol_render_survives_expected_owned_termination() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
-    let executable = root.join(format!("browser-protocol{}", std::env::consts::EXE_SUFFIX));
+    let executable = root.join(format!(
+        "browser-protocol-observed{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     fs::copy(env!("CARGO_BIN_EXE_revayat-test-tool"), &executable)?;
     let source = root.join("source.html");
     let output = root.join("output.pdf");
     fs::write(&source, "<html>source</html>")?;
     render_html(&source, &output, &executable, None)?;
     revayat_scientific::render::validate_pdf(&output)?;
+    assert_eq!(fs::read(root.join("print-called"))?, b"print");
     assert_eq!(fs::read_to_string(source)?, "<html>source</html>");
     Ok(())
 }
@@ -253,5 +237,19 @@ fn silent_browser_timeout_preserves_output_and_reaps_owner() -> Result<()> {
     assert!(started.elapsed() >= Duration::from_secs(30));
     assert!(started.elapsed() < Duration::from_secs(38));
     assert!(format!("{error:#}").contains("phase=startup"));
+    Ok(())
+}
+
+#[test]
+fn failed_navigation_or_font_readiness_prevents_print() -> Result<()> {
+    for mode in [
+        "protocol-nav",
+        "protocol-font",
+        "protocol-unrelated",
+        "protocol-unserved",
+    ] {
+        let (temp, _) = failed_browser(mode)?;
+        assert!(!temp.path().join("print-called").exists(), "{mode}");
+    }
     Ok(())
 }

@@ -1,6 +1,202 @@
 // Public delivery cases stay in the integration-suite root through include!.
 include!("distribution_package_commands.rs");
 include!("distribution_package_acl.rs");
+
+#[test]
+fn host_guides_describe_one_executable() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let describes_one_program = |text: &str| {
+        ["one executable", "bin/revayat-scientific", "bin/revayat-scientific.exe", "resources", "fresh folder"]
+            .iter()
+            .all(|expected| text.contains(expected))
+            && ["companion", "both executables", "native executables"]
+                .iter()
+                .all(|stale| !text.contains(stale))
+    };
+    assert!(!describes_one_program(
+        "Keep one executable bin/revayat-scientific or bin/revayat-scientific.exe in a fresh folder with its resources and companion."
+    ));
+    for (path, command) in [
+        (".hermes-plugin/INSTALL.md", "hermes plugins install"),
+        (".opencode/INSTALL.md", "install --agent opencode"),
+        (".pi/extensions/INSTALL.md", "pi install --local"),
+    ] {
+        let text = fs::read_to_string(root.join(path))?;
+        assert!(text.contains(command), "{path} lost its host command");
+        assert!(describes_one_program(&text), "{path} must document the signed archive layout");
+    }
+    Ok(())
+}
+
+#[test]
+fn translation_entry_points_preserve_user_choice() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    for path in [
+        "commands/translate-paper.md",
+        "skills/revayat-scientific/references/translation-policy.md",
+    ] {
+        let text = fs::read_to_string(root.join(path))?;
+        for contract in [
+            "user consents",
+            "user chooses solo work",
+            "host cannot delegate",
+            "six sequential passes",
+            "Stages 3 and 6 as self-review",
+            "stage incomplete",
+        ] {
+            assert!(text.contains(contract), "{path} lacks {contract}");
+        }
+    }
+    let skill = root.join("skills/revayat-scientific");
+    let workflow = fs::read_to_string(skill.join("references/multi-agent-workflow.md"))?;
+    let entry = fs::read_to_string(skill.join("SKILL.md"))?;
+    assert_eq!(workflow.matches("**Role prompt**").count(), 6);
+    for number in 1..=9 {
+        assert!(entry.lines().any(|line| line.starts_with(&format!("## Step {number}"))));
+    }
+    Ok(())
+}
+
+#[test]
+fn guides_reference_current_owners() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let references = regex::Regex::new(r"\]\(([^)]+\.rs)\)")?;
+    for (path, names, retired) in [
+        (
+            "docs/architecture.md",
+            &["docx.rs", "docx_create.rs", "pdf_navigation.rs", "publication.rs"][..],
+            &["`docx_package`", "`docx_features`", "`pdf_outlines`"][..],
+        ),
+        (
+            "tests/fixtures/pdf-operations.md",
+            &["pdf_operations.rs", "common/pdf.rs"][..],
+            &["test_pdf_operations.py"][..],
+        ),
+        (
+            "tests/fixtures/docx-fixtures.md",
+            &["docx_native.rs", "docx_native/docx.rs"][..],
+            &["test_docx.py"][..],
+        ),
+    ] {
+        let guide = root.join(path);
+        let text = fs::read_to_string(&guide)?;
+        let links: Vec<_> = references.captures_iter(&text).map(|m| m.get(1).unwrap().as_str()).collect();
+        for name in names {
+            assert!(links.iter().any(|link| link.ends_with(name)), "{path} lacks {name}");
+        }
+        for link in links {
+            assert!(guide.parent().unwrap().join(link).is_file(), "{path} contains broken link {link}");
+        }
+        assert!(retired.iter().all(|name| !text.contains(name)), "{path} names a retired owner");
+    }
+    Ok(())
+}
+
+#[test]
+fn readmes_distinguish_steps_and_stages() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let skill = root.join("skills/revayat-scientific");
+    let steps = fs::read_to_string(skill.join("SKILL.md"))?;
+    let stages = fs::read_to_string(skill.join("references/multi-agent-workflow.md"))?;
+    assert_eq!(steps.lines().filter(|line| line.starts_with("## Step ")).count(), 9);
+    assert_eq!(stages.lines().filter(|line| line.starts_with("## Stage ")).count(), 6);
+    for (path, expected) in [
+        ("README.md", [
+            "nine operating steps", "steps 1–4 prepare", "Step 5 covers workflow stages 1–2",
+            "Steps 6–9 cover stages 3–6", "consent before delegating", "self-review",
+            "Report unavailable checks accurately",
+        ]),
+        ("README.fa.md", [
+            "نه گام اجرایی", "گام‌های ۱ تا ۴ برای آماده‌سازی", "گام ۵ مرحله‌های ۱ تا ۲",
+            "گام‌های ۶ تا ۹ به مرحله‌های ۳ تا ۶", "رضایت کاربر", "بازخوانی خود مترجم",
+            "بررسی انجام‌نشده را موفق اعلام نکنید",
+        ]),
+    ] {
+        let guide = fs::read_to_string(root.join(path))?;
+        for text in expected {
+            assert!(guide.contains(text), "{path} lacks {text}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn development_examples_separate_hosted_gates() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+    let local_checks = |text: &str| {
+        ["cargo fmt", "cargo clippy", "--test distribution_package -- host_guides_describe_one_executable"]
+            .iter().all(|command| text.contains(command))
+            && ["cargo build", "cargo bench", "revayat-test-runner", "llvm-cov", "cargo test --locked --workspace"]
+                .iter().all(|command| !text.contains(command))
+    };
+    assert!(!local_checks("cargo fmt\ncargo clippy\ncargo test --locked --workspace"));
+    for (file, local, hosted) in [
+        ("docs/development.md", "## Local checks", "## Hosted checks"),
+        ("README.md", "### Local maintainer checks", "### Hosted verification"),
+        ("README.fa.md", "### بررسی‌های محلی نگه‌دارندگان", "### بررسی در محیط میزبانی‌شده"),
+    ] {
+        let text = fs::read_to_string(root.join(file))?;
+        let (_, checks) = text.split_once(local).unwrap();
+        let (local, hosted) = checks.split_once(hosted).unwrap();
+        assert!(local_checks(local), "{file} mixes local and hosted commands");
+        assert!(hosted.contains("SHA") && hosted.contains("cargo build --locked --release"));
+        if file == "README.fa.md" {
+            assert!(local.contains("<div dir=\"ltr\">") && hosted.contains("<div dir=\"ltr\">"));
+        }
+    }
+    revayat_scientific::validation::validate_family_layout(root)
+}
+
+#[test]
+fn engine_guidance_matches_isolated_routes() -> Result<()> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap()
+        .join("skills/revayat-scientific");
+    for path in ["SKILL.md", "references/pdf-output.md"] {
+        let guide = fs::read_to_string(root.join(path))?;
+        for engine in ["`tex`", "`chromium`", "`weasyprint`"] {
+            assert!(guide.contains(engine), "{path} omits {engine}");
+        }
+        assert!(guide.lines().any(|line| line.contains("isolated") && line.contains("`weasyprint`")), "{path} omits WeasyPrint isolation");
+        assert!(guide.contains("prefers Chromium") && guide.contains("--engine weasyprint"));
+        if path == "SKILL.md" {
+            assert_eq!(guide.lines().filter(|line| line.starts_with("## Step ")).count(), 9);
+            assert!(guide.lines().count() < 500);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn extracted_install_uses_sibling_resources() -> Result<()> {
+    let f = Fixture::new();
+    let bundle = f.root.join("unpacked").join(NAME);
+    let destination = f.root.join("project").join(NAME);
+    let bundle_bin = bundle.join("bin");
+    fs::create_dir_all(bundle.join("references"))?;
+    fs::create_dir_all(&bundle_bin)?;
+    let edition = format!("{HEADER}bundled edition");
+    fs::write(bundle.join("SKILL.md"), &edition)?;
+    fs::write(bundle.join("references/edition.md"), "bundled resources")?;
+    let name = if cfg!(windows) { "revayat-scientific.exe" } else { "revayat-scientific" };
+    let executable = bundle_bin.join(name);
+    let development = Path::new(env!("CARGO_BIN_EXE_revayat-scientific"));
+    fs::copy(development, &executable)?;
+    for (program, override_repo, expected) in [
+        (executable.as_path(), None, edition.into_bytes()),
+        (executable.as_path(), Some(f.repo.as_path()), fs::read(f.source.join("SKILL.md"))?),
+        (development, None, fs::read(f.source.join("SKILL.md"))?),
+    ] {
+        let output = delivery_command(program, &f.repo, &["install", "--force", "--dest", destination.to_str().unwrap()], override_repo)?;
+        assert!(output.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(fs::read(destination.join("SKILL.md"))?, expected);
+    }
+    fs::remove_file(bundle.join("SKILL.md"))?;
+    let refused_target = f.root.join("other-project").join(NAME);
+    let refused = delivery_command(&executable, &f.repo, &["install", "--dest", refused_target.to_str().unwrap()], None)?;
+    assert!(!refused.success());
+    assert!(!refused_target.exists());
+    Ok(())
+}
 #[cfg(windows)]
 #[test]
 fn development_quota_worker_remains_fixed_purpose() -> Result<()> {

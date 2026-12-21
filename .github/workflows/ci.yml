@@ -108,7 +108,19 @@ jobs:
         env:
           RUSTFLAGS: '-D warnings'
           REVAYAT_BENCH_FIGURES: '1'
+          REVAYAT_FIGURE_BENCH_RECEIPT: ${{ runner.temp }}/figure-benchmark-${{ github.run_id }}-${{ github.run_attempt }}/receipt.json
         run: cargo test --locked --release -p revayat-scientific --lib images::preparation::tests::plain_preparation_matches_eager_reference -- --exact --nocapture --test-threads=1
+      - name: Require a fresh figure benchmark receipt
+        if: runner.os == 'Linux'
+        working-directory: ${{ runner.temp }}/figure-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+        run: /usr/bin/test -s receipt.json
+      - name: Preserve the figure benchmark receipt
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: figure-benchmark-${{ github.run_attempt }}
+          if-no-files-found: error
+          path: ${{ runner.temp }}/figure-benchmark-${{ github.run_id }}-${{ github.run_attempt }}/receipt.json
       - name: Reclaim checksum-pinned Windows Poppler
         if: ${{ always() && runner.os == 'Windows' }}
         run: target/debug/revayat-scientific check-workflows cleanup-poppler
@@ -254,7 +266,7 @@ jobs:
           path: |
             ~/.cargo/bin/cargo-audit
             ~/.cargo/bin/zizmor
-          key: native-quality-${{ runner.os }}-audit0.23.0-zizmor1.32.0-actionlint1.7.12
+          key: native-quality-${{ runner.os }}-${{ hashFiles('crates/revayat-scientific/src/ci_tools/automation.rs') }}
       - name: Install verified pinned dependency and workflow security scanners
         run: target/debug/revayat-scientific --timeout 1800 check-workflows prepare-scanners
       - name: Verify and install pinned official actionlint binary

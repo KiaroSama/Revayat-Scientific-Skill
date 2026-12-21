@@ -1,8 +1,8 @@
 # Machine-readable half of the terminology policy.
 #
-# Each row: a source term that stays English, and the Persian calque that
-# must never appear in its place. `scripts/check-fa.py` reads this file and
-# fails the build when the forbidden form shows up in a translation.
+# Each row pairs an English term with a forbidden Persian translation.
+# The house list is compiled into revayat-scientific. Rebuild the executable
+# after changing this file. To add rules for one run, use lint --pairs FILE.
 #
 # Columns (tab-separated):
 #   english          form that must survive in the output (singular stem
@@ -14,10 +14,8 @@
 #
 # The checker reads every row. There is no `--domains` switch and no
 # per-field pack. `--level journal` skips `system-docs` rows so a paper
-# may use پیاده‌سازی / گره. Add a row here at the same time you add a
-# Keep-English note in glossary.md; this file is the single source of
-# truth for the checker. Document-specific field terms are inferred from
-# the source and locked in the job's terms.tsv, not here.
+# may use پیاده‌سازی / گره. Add new house rules to both this file and
+# glossary.md. Record document-specific decisions in the job's terms.tsv.
 
 english	forbidden_fa	scope	levels
 node	گره	universal	system-docs

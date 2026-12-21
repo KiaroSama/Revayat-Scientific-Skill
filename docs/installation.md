@@ -23,7 +23,7 @@ cargo run --locked --release --bin revayat-scientific -- install --scope project
 cargo run --locked --release --bin revayat-scientific -- install --dest /path/to/final/revayat-scientific
 ```
 
-Run `bin/revayat-scientific` on Linux or `bin/revayat-scientific.exe` on Windows. Version 2.6 ships one executable per system and architecture. Keep the skill files and resources in the same extracted tree.
+Run `bin/revayat-scientific` on Linux or `bin/revayat-scientific.exe` on Windows. Each archive ships one executable for its system and architecture. Keep the skill files and resources in the same extracted tree.
 
 For an upgrade, extract the verified ZIP into a fresh folder. Check `--version` and run `install --force` with the intended destination. The installer backs up the previous skill as a unit. Extracting over an older directory can leave obsolete programs behind.
 
@@ -73,7 +73,7 @@ A manifest supplies discovery metadata. Check your client's plugin list and run
 `revayat-scientific --version` from the installed bundle to confirm the active
 version. A host may require explicit trust or a restart.
 
-### Verify release 2.6
+### Verify release 2.7
 
 Check the GitHub provenance and the pinned GPG key before extracting the ZIP.
 For example, run these commands from a directory containing the matching release
@@ -85,7 +85,7 @@ gpg --show-keys --fingerprint release-signing-public-key.asc
 gpg --import release-signing-public-key.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check SHA256SUMS
-gh attestation verify revayat-scientific-2.6-x86_64-pc-windows-msvc.zip --repo KiaroSama/Revayat-Scientific-Skill
+gh attestation verify revayat-scientific-2.7-x86_64-pc-windows-msvc.zip --repo KiaroSama/Revayat-Scientific-Skill
 ```
 
 The Windows executables use a self-signed, timestamped Authenticode certificate.

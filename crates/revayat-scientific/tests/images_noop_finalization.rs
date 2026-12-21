@@ -188,3 +188,27 @@ fn compliant_source_does_not_admit_or_change_an_existing_original() {
     );
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 3);
 }
+
+#[test]
+fn figure_cli_uses_one_inventory() {
+    let (dir, first, second) = fixture();
+
+    let late = dir.path().join("late.png");
+    let paths = [dir.path().to_owned()];
+    let counts = images::prepare_batch_observed(&paths, false, |_| {
+        fs::write(&late, b"not an admitted file")?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(counts, (0, 2));
+    fs::remove_file(late).unwrap();
+    let before = fs::read(&second).unwrap();
+    assert!(
+        images::prepare_batch_observed(&paths, false, |_| {
+            fs::remove_file(&first)?;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(fs::read(&second).unwrap(), before);
+}

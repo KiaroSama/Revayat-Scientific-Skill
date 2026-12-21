@@ -6,6 +6,97 @@ fn bundle(dir: &Path) {
     fs::write(dir.join("Vazirmatn-Bold.ttf"), pdf_font::BOLD).unwrap();
     fs::write(dir.join("OFL.txt"), pdf_font::LICENSE).unwrap();
 }
+
+#[test]
+fn font_bundle_requires_complete_license_and_origin() -> anyhow::Result<()> {
+    let fixture = tempfile::tempdir()?;
+    let dest = fixture.path().join("delivery");
+    let cache = fixture.path().join("cache/33.003");
+    bundle(&dest);
+    let license = std::str::from_utf8(pdf_font::LICENSE)?;
+    for valid in [
+        license.replace("\r\n", "\n"),
+        license.replace("\r\n", "\n").replace('\n', "\r\n"),
+    ] {
+        fs::write(dest.join(fonts::LICENSE), &valid)?;
+        fonts::validate_bundle(&dest, "33.003", false)?;
+    }
+    fs::write(
+        dest.join(fonts::LICENSE),
+        "Vazirmatn Copyright SIL OPEN FONT LICENSE Version 1.1 PERMISSION & CONDITIONS DISCLAIMER",
+    )?;
+    assert!(fonts::validate_bundle(&dest, "33.003", false).is_err());
+    fonts::fetch_with_cache(&dest, "33.003", true, &cache)?;
+    assert_eq!(fs::read(dest.join(fonts::LICENSE))?, pdf_font::LICENSE);
+    let origin = dest.join(fonts::PROVENANCE);
+    let valid: serde_json::Value = serde_json::from_slice(&fs::read(&origin)?)?;
+    for (field, wrong) in [
+        ("source", serde_json::Value::Null),
+        ("source", serde_json::json!("unapproved")),
+        ("release", serde_json::Value::Null),
+        ("release", serde_json::json!("https://example.test/v33.003")),
+    ] {
+        let mut changed = valid.clone();
+        changed[field] = wrong;
+        fs::write(&origin, serde_json::to_vec(&changed)?)?;
+        assert!(fonts::validate_bundle(&dest, "33.003", true).is_err());
+        fonts::fetch_with_cache(&dest, "33.003", true, &cache)?;
+        fonts::validate_bundle(&dest, "33.003", true)?;
+    }
+    let before = files(&dest);
+    assert!(fonts::fetch_with_cache(&dest, "999.999", true, &cache).is_err());
+    assert_eq!(files(&dest), before);
+    Ok(())
+}
+
+#[test]
+fn offline_fonts_without_cache_environment() -> anyhow::Result<()> {
+    use revayat_scientific::runtime::{CommandSpec, run};
+
+    let fixture = tempfile::tempdir()?;
+    let dest = fixture.path().join("delivery");
+    let run_offline = |version: &str, cache: Option<&Path>| {
+        let mut command = CommandSpec::new(env!("CARGO_BIN_EXE_revayat-scientific")).args([
+            "fonts",
+            dest.to_str().unwrap(),
+            "--offline",
+            "--version",
+            version,
+        ]);
+        command
+            .env_remove
+            .extend(["HOME", "USERPROFILE", "XDG_CACHE_HOME", "LOCALAPPDATA"].map(Into::into));
+        if let Some(cache) = cache {
+            command.env.insert(
+                if cfg!(windows) {
+                    "LOCALAPPDATA"
+                } else {
+                    "XDG_CACHE_HOME"
+                }
+                .into(),
+                cache.as_os_str().to_owned(),
+            );
+        }
+        run(&command)
+    };
+    let output = run_offline("33.003", None)?;
+    assert!(
+        output.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fonts::validate_bundle(&dest, "33.003", true)?;
+    let original = files(&dest);
+    assert!(run_offline("33.003", None)?.success());
+    assert!(!run_offline("999.999", None)?.success());
+    assert_eq!(files(&dest), original);
+    fs::remove_file(dest.join(fonts::PROVENANCE))?;
+    let explicit = fixture.path().join("configured");
+    bundle(&explicit.join("fa-fonts/33.003"));
+    assert!(run_offline("33.003", Some(&explicit))?.success());
+    fonts::validate_bundle(&dest, "33.003", true)?;
+    Ok(())
+}
 fn files(directory: &Path) -> BTreeMap<std::ffi::OsString, Vec<u8>> {
     fs::read_dir(directory)
         .unwrap()

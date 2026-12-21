@@ -4,6 +4,54 @@ use common::*;
 use lopdf::{Object, dictionary};
 use revayat_scientific::{pdf as p, pdf_navigation as n};
 use std::fs;
+
+#[test]
+fn page_selection_never_silently_drops_outlines() {
+    let x = Fixture::new();
+    let mut d = document(4);
+    let target = pages(&d)[2];
+    let item = outline(&mut d, "XYZ", vec![90.into(), 210.into(), Object::Null]);
+    d.get_object_mut(item).unwrap().as_dict_mut().unwrap().set(
+        "Dest",
+        vec![
+            Object::Reference(target),
+            Object::Name(b"XYZ".to_vec()),
+            90.into(),
+            210.into(),
+            Object::Null,
+        ],
+    );
+    let mut expected = n::outlines(&d, 0).unwrap().0;
+    assert_eq!(expected.len(), 2);
+    assert_eq!(expected[0]["navigation"]["direct"]["page"], 2);
+    assert_eq!(expected[1]["level"], 2);
+    assert_eq!(expected[1]["navigation"]["uri"]["IsMap"], true);
+    x.save(d);
+    let source = fs::read(&x.source).unwrap();
+
+    p::extract_pages(&x.source, &x.output, 1, 4).unwrap();
+    let full = p::open_pdf(&x.output, false).unwrap();
+    assert_eq!(n::outlines(&full, 0).unwrap().0, expected);
+
+    p::extract_pages(&x.source, &x.output, 2, 3).unwrap();
+    let subset = p::open_pdf(&x.output, false).unwrap();
+    expected[0]["navigation"]["direct"]["page"] = serde_json::json!(1);
+    assert_eq!(n::outlines(&subset, 0).unwrap().0, expected);
+    let previous = fs::read(&x.output).unwrap();
+    assert!(p::extract_pages(&x.source, &x.output, 1, 2).is_err());
+    assert_eq!(fs::read(&x.output).unwrap(), previous);
+    assert_eq!(fs::read(&x.source).unwrap(), source);
+
+    x.save(document(2));
+    p::extract_pages(&x.source, &x.output, 2, 2).unwrap();
+    assert!(
+        n::outlines(&p::open_pdf(&x.output, false).unwrap(), 0)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+}
+
 #[test]
 fn test_destinations_styles_and_uri_actions_survive() {
     let x = Fixture::new();

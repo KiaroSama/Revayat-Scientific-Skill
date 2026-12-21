@@ -1,5 +1,8 @@
 //! Extract retained source text without matching across declaration owners.
-use super::{MAX_DEPTH, Region, balanced_argument, definitions, document_extent, mask_regions};
+use super::{
+    MATH_ENVIRONMENTS, MAX_DEPTH, Region, balanced_argument, definitions, document_extent,
+    mask_regions,
+};
 use anyhow::{Result, ensure};
 use regex::Regex;
 
@@ -63,16 +66,15 @@ pub(super) fn plain_tex_with_ranges(
 
 fn exclude_domain(text: &str, output: &mut [u8], offset: usize) {
     let mut matching = text.as_bytes().to_vec();
-    for (open, close) in [
-        ("\\begin{latin}", "\\end{latin}"),
-        ("\\begin{equation}", "\\end{equation}"),
-        ("\\begin{equation*}", "\\end{equation*}"),
-        ("\\begin{align}", "\\end{align}"),
-        ("\\begin{align*}", "\\end{align*}"),
-        ("\\begin{displaymath}", "\\end{displaymath}"),
-        ("\\begin{math}", "\\end{math}"),
-    ] {
-        exclude_pairs(&mut matching, output, offset, open, close, false);
+    for env in ["latin"].into_iter().chain(MATH_ENVIRONMENTS) {
+        exclude_pairs(
+            &mut matching,
+            output,
+            offset,
+            &format!("\\begin{{{env}}}"),
+            &format!("\\end{{{env}}}"),
+            false,
+        );
     }
     for (open, close) in [("$$", "$$"), ("$", "$"), ("\\[", "\\]"), ("\\(", "\\)")] {
         exclude_pairs(&mut matching, output, offset, open, close, true);
@@ -132,6 +134,7 @@ fn unwrap(text: &str, depth: usize, command: &Regex) -> Result<String> {
         "textenglish",
         "texttt",
         "url",
+        "href",
         "label",
         "ref",
         "eqref",

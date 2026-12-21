@@ -1,7 +1,7 @@
 //! Located immutable source model shared by lint, inventory and verification.
 use crate::tex::{
-    Region, RegionKind, SourceClosure, balanced_argument, definitions, document_extent,
-    mask_regions, source_closure,
+    MATH_ENVIRONMENTS, Region, RegionKind, SourceClosure, balanced_argument, definitions,
+    document_extent, mask_regions, source_closure,
 };
 use anyhow::Result;
 use regex::Regex;
@@ -33,6 +33,7 @@ pub struct TexSource {
     pub body_end: usize,
     pub(crate) bidi_paragraphs: Vec<usize>,
     waivers: BTreeMap<(PathBuf, usize), BTreeSet<String>>,
+    inert_spans: Vec<(usize, usize)>,
 }
 
 impl TexSource {
@@ -79,7 +80,7 @@ impl TexSource {
             literals: Vec::new(),
             isolates: Vec::new(),
             identity: Vec::new(),
-            protected: definition_ranges,
+            protected: definition_ranges.clone(),
             direction_scopes: ["latin", "LTR", "LR"]
                 .map(|s| (s.to_owned(), Vec::new()))
                 .into(),
@@ -87,12 +88,13 @@ impl TexSource {
             body_end,
             bidi_paragraphs: Vec::new(),
             waivers: BTreeMap::new(),
+            inert_spans: Vec::new(),
         };
         for region in regions {
-            source.protected.push((region.start, region.end));
             match region.kind {
                 RegionKind::Comment => source.comments.push((region.start, region.end)),
                 RegionKind::Literal => {
+                    source.protected.push((region.start, region.end));
                     source.literals.push((region.start, region.end));
                     if source.text()[region.start..].starts_with("\\begin{") {
                         let end =
@@ -105,46 +107,25 @@ impl TexSource {
         }
         source.structural =
             String::from_utf8(structural).expect("ASCII literal opener replacement");
-        // Direction scopes share the conservative live-source view used by
-        // listing and image discovery, including references in definitions.
-        let mut stack: Vec<(String, usize)> = Vec::new();
-        for cap in Regex::new(r"\\(begin|end)\{([^{}]+)\}")?.captures_iter(&source.live) {
-            let full = cap.get(0).unwrap();
-            if &cap[1] == "begin" {
-                stack.push((cap[2].to_owned(), full.end()));
-            } else if stack.last().is_some_and(|(name, _)| name == &cap[2]) {
-                let (name, start) = stack.pop().unwrap();
-                if let Some(scopes) = source.direction_scopes.get_mut(&name) {
-                    scopes.push((start, full.start()));
-                }
-            }
-        }
-        for cap in Regex::new(r"\\([A-Za-z]+)\s*\{")?.captures_iter(&source.live) {
-            if &cap[1] == "LR" {
-                let open = cap.get(0).unwrap().end() - 1;
-                if let Ok(end) = balanced_argument(&source.live, open) {
-                    source
-                        .direction_scopes
-                        .get_mut("LR")
-                        .unwrap()
-                        .push((open + 1, end - 1));
-                }
-            }
+        let environments = Regex::new(r"\\(begin|end)\{([^{}]+)\}")?;
+        let lr = Regex::new(r"\\LR\s*\{")?;
+        direction_scopes(&prose, 0, &environments, &lr, &mut source.direction_scopes);
+        for (start, end) in definition_ranges {
+            direction_scopes(
+                &source.live[start..end],
+                start,
+                &environments,
+                &lr,
+                &mut source.direction_scopes,
+            );
         }
         source
             .protected
             .extend([(0, preamble_end), (body_end, source.text().len())]);
-        for env in [
-            "verbatim",
-            "Verbatim",
-            "lstlisting",
-            "latin",
-            "equation",
-            "equation*",
-            "align",
-            "align*",
-            "minted",
-        ] {
+        for env in ["verbatim", "Verbatim", "lstlisting", "latin", "minted"]
+            .into_iter()
+            .chain(MATH_ENVIRONMENTS)
+        {
             let pattern = format!(
                 "(?s){}.*?{}",
                 regex::escape(&format!("\\begin{{{env}}}")),
@@ -196,6 +177,7 @@ impl TexSource {
         let body = &prose[..body_end];
         let delimiters = query::DelimiterIndex::new(body, preamble_end);
         let mut bidi_exclusions = source.protected.clone();
+        bidi_exclusions.extend_from_slice(&source.comments);
         let mut header_end = preamble_end;
         for cap in Regex::new(r"\\([A-Za-z@]+)\*?\s*(\[|\{)")?.captures_iter(body) {
             let full = cap.get(0).unwrap();
@@ -255,34 +237,40 @@ impl TexSource {
         }
         // Directives inside a protected identity/code/math region are data,
         // even when their comment token shares a line with later live prose.
+        let non_comments = query::merge_spans(std::mem::take(&mut source.protected));
         let waiver_comments: Vec<_> = source
             .comments
             .iter()
             .copied()
-            .filter(|comment| {
-                !source.protected.iter().any(|region| {
-                    region != comment && region.0 <= comment.0 && comment.0 < region.1
-                })
-            })
+            .filter(|comment| !query::contains_span(&non_comments, comment.0))
             .collect();
-        source.protected.sort_unstable();
-        let mut merged: Vec<(usize, usize)> = Vec::new();
-        for &(start, end) in &source.protected {
-            if end <= start {
-                continue;
-            }
-            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
-                last.1 = last.1.max(end);
-            } else {
-                merged.push((start, end));
-            }
-        }
-        source.protected = merged;
+        source.protected = query::merge_spans(
+            non_comments
+                .into_iter()
+                .chain(source.comments.iter().copied())
+                .collect(),
+        );
+        source.inert_spans = query::merge_spans(
+            source
+                .comments
+                .iter()
+                .copied()
+                .chain(source.literals.iter().map(|&(start, end)| {
+                    // Keep the genuine listing opener visible to the direction check.
+                    (
+                        start + usize::from(source.text()[start..].starts_with("\\begin{")),
+                        end,
+                    )
+                }))
+                .collect(),
+        );
         let waiver_pattern = Regex::new(r"fa-lint:\s*allow\s+([\w-]+)")?;
         for &(start, end) in &waiver_comments {
             let mut additions = Vec::new();
             for cap in waiver_pattern.captures_iter(&source.text()[start..end]) {
-                let key = source.location(start + cap.get(0).unwrap().start());
+                let key = source
+                    .closure
+                    .waiver_location((start + cap.get(0).unwrap().start()) as isize);
                 additions.push((key, cap[1].to_owned()));
             }
             for (key, check) in additions {
@@ -301,30 +289,18 @@ impl TexSource {
     }
 
     pub fn is_protected(&self, pos: usize) -> bool {
-        let index = query::partition_index(&self.protected, |(start, _)| *start, pos);
-        index > 0 && pos < self.protected[index - 1].1
+        query::contains_span(&self.protected, pos)
     }
 
     pub fn inert(&self, pos: usize) -> bool {
         if pos < self.preamble_end || pos >= self.body_end {
             return true;
         }
-        if self
-            .comments
-            .iter()
-            .any(|(start, end)| *start <= pos && pos < *end)
-        {
-            return true;
-        }
-        self.literals.iter().any(|(start, end)| {
-            *start <= pos
-                && pos < *end
-                && !(pos == *start && self.text()[*start..].starts_with("\\begin{"))
-        })
+        query::contains_span(&self.inert_spans, pos)
     }
 
     pub fn suppressed(&self, pos: usize, check: &str) -> bool {
-        let (path, line) = self.location(pos);
+        let (path, line) = self.closure.waiver_location(pos as isize);
         query::allowed(&self.waivers, &path, line, check)
     }
 
@@ -345,6 +321,36 @@ impl TexSource {
             .filter(|cap| !self.inert(cap.get(0).unwrap().start()))
             .map(|cap| (cap.get(0).unwrap().start(), cap[1].trim().to_owned()))
             .collect()
+    }
+}
+
+fn direction_scopes(
+    text: &str,
+    offset: usize,
+    environments: &Regex,
+    lr: &Regex,
+    scopes: &mut BTreeMap<String, Vec<(usize, usize)>>,
+) {
+    let mut stack = Vec::new();
+    for cap in environments.captures_iter(text) {
+        let full = cap.get(0).unwrap();
+        if &cap[1] == "begin" {
+            stack.push((cap[2].to_owned(), full.end()));
+        } else if stack.last().is_some_and(|(name, _)| name == &cap[2]) {
+            let (name, start) = stack.pop().unwrap();
+            if let Some(ranges) = scopes.get_mut(&name) {
+                ranges.push((offset + start, offset + full.start()));
+            }
+        }
+    }
+    for item in lr.find_iter(text) {
+        let open = item.end() - 1;
+        if let Ok(end) = balanced_argument(text, open) {
+            scopes
+                .get_mut("LR")
+                .unwrap()
+                .push((offset + open + 1, offset + end - 1));
+        }
     }
 }
 

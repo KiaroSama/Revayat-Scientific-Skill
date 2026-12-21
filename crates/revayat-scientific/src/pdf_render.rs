@@ -31,19 +31,7 @@ impl FrozenPdf {
     ) -> Result<Self> {
         let limits = limits.validate()?;
         let bytes = inputs.verified_bytes(source)?;
-        let mut builder = tempfile::Builder::new();
-        #[cfg(unix)]
-        let private = {
-            use std::os::unix::fs::PermissionsExt;
-            let private = fs::Permissions::from_mode(0o700);
-            builder.permissions(private.clone());
-            private
-        };
-        let work = builder
-            .prefix(".revayat-pdf-source-")
-            .tempdir_in(std::env::temp_dir().canonicalize()?)?;
-        #[cfg(unix)]
-        fs::set_permissions(work.path(), private)?;
+        let work = private_source_directory()?;
         let path = work.path().join("source.pdf");
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -66,6 +54,34 @@ impl FrozenPdf {
             geometry,
         })
     }
+    pub(crate) fn normalized_for_ocr(
+        source: &Path,
+        admitted: &Document,
+        inputs: &SourceSnapshot,
+    ) -> Result<Self> {
+        let mut document = admitted.clone();
+        for id in super::page_ids(admitted)? {
+            document.get_dictionary_mut(id)?.set("Rotate", 0);
+        }
+        let geometry = geometry(&document)?;
+        let work = private_source_directory()?;
+        let path = work.path().join("source.pdf");
+        super::save_document_bound(
+            &mut document,
+            &path,
+            inputs,
+            &geometry,
+            |_| Ok(()),
+            |_, _| Ok(()),
+        )?;
+        Ok(Self {
+            _work: work,
+            original: source.to_owned(),
+            path,
+            document,
+            geometry,
+        })
+    }
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
@@ -75,6 +91,22 @@ impl FrozenPdf {
     pub(crate) fn geometry(&self) -> &[PageGeometry] {
         &self.geometry
     }
+}
+fn private_source_directory() -> Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    let private = {
+        use std::os::unix::fs::PermissionsExt;
+        let private = fs::Permissions::from_mode(0o700);
+        builder.permissions(private.clone());
+        private
+    };
+    let work = builder
+        .prefix(".revayat-pdf-source-")
+        .tempdir_in(std::env::temp_dir().canonicalize()?)?;
+    #[cfg(unix)]
+    fs::set_permissions(work.path(), private)?;
+    Ok(work)
 }
 fn written_identity(path: &Path, bytes: &[u8]) -> Result<Fingerprint> {
     let fingerprint = identity::file_identity(path, Some(MAX_PDF_BYTES))?;
@@ -133,6 +165,35 @@ fn render_region_bound(
     let expected = render_region_stage(frozen.path(), frozen.geometry(), page, dpi, clip, &stage)?;
     inputs.publish_expected(&[(stage, destination)], &[expected], |_, _| Ok(()))
 }
+pub(crate) fn crop_pixel_bounds(clip: [f64; 4], dpi: u32) -> Result<[u64; 4]> {
+    ensure!(
+        dpi > 0
+            && clip.iter().all(|n| n.is_finite() && *n >= 0.)
+            && clip[0] < clip[2]
+            && clip[1] < clip[3],
+        "crop rectangle must be finite and nonempty"
+    );
+    let scale = f64::from(dpi) / 72.;
+    let rounded = [
+        (clip[0] * scale).floor(),
+        (clip[1] * scale).floor(),
+        (clip[2] * scale).ceil(),
+        (clip[3] * scale).ceil(),
+    ];
+    ensure!(
+        rounded.iter().all(|value| *value <= f64::from(i32::MAX)),
+        "crop pixel coordinates exceed renderer limit"
+    );
+    let [x, y, right, bottom] = rounded.map(|value| value as u64);
+    let (w, h) = (right - x, bottom - y);
+    ensure!(w > 0 && h > 0, "crop rounds to zero pixels");
+    ensure!(
+        w.checked_mul(h).is_some_and(|n| n <= 50_000_000),
+        "crop exceeds 50 million pixels; preserve original asset instead of downsampling"
+    );
+    Ok([x, y, w, h])
+}
+
 /// Produce a private stage and return its verified content before another batch observer runs.
 pub(crate) fn render_region_stage(
     source: &Path,
@@ -158,16 +219,7 @@ pub(crate) fn render_region_stage(
             && clip[1] < clip[3],
         "crop rectangle must be finite, nonempty and inside page"
     );
-    let scale = f64::from(dpi) / 72.;
-    let x = (clip[0] * scale).floor() as u64;
-    let y = (clip[1] * scale).floor() as u64;
-    let w = (clip[2] * scale).ceil() as u64 - x;
-    let h = (clip[3] * scale).ceil() as u64 - y;
-    ensure!(w > 0 && h > 0, "crop rounds to zero pixels");
-    ensure!(
-        w.checked_mul(h).is_some_and(|n| n <= 50_000_000),
-        "crop exceeds 50 million pixels; no downsampling performed"
-    );
+    let [x, y, w, h] = crop_pixel_bounds(clip, dpi)?;
     crate::images::plain_path(source)?;
     let stage = publication::validate_destination(stage, &[source.to_owned()])?;
     ensure!(

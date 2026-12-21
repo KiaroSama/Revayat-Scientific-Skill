@@ -98,11 +98,16 @@ fn display(m: Matrix, g: &pdf::PageGeometry) -> Matrix {
 #[derive(Clone, Debug, Serialize)]
 pub struct ImagePlacement {
     pub xref: u32,
+    #[serde(skip_serializing_if = "zero_generation")]
+    pub generation: u16,
     pub width: u32,
     pub height: u32,
     pub bbox: [f64; 4],
     pub transform: Matrix,
     pub page: usize,
+}
+fn zero_generation(generation: &u16) -> bool {
+    *generation == 0
 }
 #[derive(Clone, Debug)]
 pub struct TextSpan {
@@ -118,7 +123,9 @@ pub(crate) struct Parsed {
     pub(crate) lines: Vec<([f64; 2], [f64; 2])>,
     pub(crate) texts: Vec<TextSpan>,
     pub(crate) text: String,
-    glyphs: Vec<crate::pdf_layout::Glyph>,
+    pub(crate) glyphs: Vec<crate::pdf_layout::Glyph>,
+    actual_depth: usize,
+    active_actual: Option<(usize, usize, bool)>,
 }
 #[derive(Clone)]
 struct State {
@@ -200,8 +207,7 @@ fn parse_stream(
     let mut state = initial;
     let mut saves = Vec::new();
     let mut marks = Vec::new();
-    let mut actual_depth = 0usize;
-    let mut active_actual: Option<(usize, usize, bool)> = None;
+    let initial_depth = out.actual_depth;
     let mut path = Vec::new();
     let mut segments = Vec::new();
     for op in content.operations {
@@ -279,13 +285,13 @@ fn parse_stream(
                     &state.font,
                     operands,
                     style,
-                    actual_depth > 0,
+                    out.actual_depth > 0,
                 )?;
                 ensure!(
                     out.glyphs.len().saturating_add(glyphs.len()) <= crate::pdf_layout::MAX_GLYPHS,
                     "page glyph budget exceeded"
                 );
-                if actual_depth == 0 {
+                if out.actual_depth == 0 {
                     let text = glyphs.iter().map(|g| g.text.as_str()).collect::<String>();
                     let transform = display(compose(state.ctm, state.text_matrix), g);
                     let p = point(transform, 0., 0.);
@@ -303,7 +309,8 @@ fn parse_stream(
                     for glyph in &glyphs {
                         out.glyphs.push(positioned(glyph, &state, g, false)?);
                     }
-                } else if let Some((index, text_index, positioned_already)) = active_actual.as_mut()
+                } else if let Some((index, text_index, positioned_already)) =
+                    out.active_actual.as_mut()
                     && let Some(first) = glyphs.first()
                 {
                     let position = positioned(first, &state, g, true)?;
@@ -355,7 +362,11 @@ fn parse_stream(
                     }
                 }
                 if let Some(text) = &actual {
-                    if actual_depth == 0 {
+                    if out.actual_depth == 0 {
+                        ensure!(
+                            out.glyphs.len() < crate::pdf_layout::MAX_GLYPHS,
+                            "page glyph budget exceeded"
+                        );
                         ensure!(
                             out.text.len().saturating_add(text.len()) <= 64 * 1024 * 1024,
                             "page Unicode text budget exceeded"
@@ -366,7 +377,7 @@ fn parse_stream(
                             origin: 0.,
                             advance: 0.,
                         };
-                        active_actual = Some((out.glyphs.len(), out.texts.len(), false));
+                        out.active_actual = Some((out.glyphs.len(), out.texts.len(), false));
                         out.glyphs.push(positioned(&marker, &state, g, true)?);
                         let transform = display(compose(state.ctm, state.text_matrix), g);
                         let p = point(transform, 0., 0.);
@@ -377,7 +388,7 @@ fn parse_stream(
                             axis: [transform[0], transform[1]],
                         });
                     }
-                    actual_depth += 1;
+                    out.actual_depth += 1;
                 }
                 marks.push(actual.is_some());
             }
@@ -385,9 +396,9 @@ fn parse_stream(
             "EMC" => {
                 let actual = marks.pop().context("unbalanced marked content")?;
                 if actual {
-                    actual_depth -= 1;
-                    if actual_depth == 0 {
-                        active_actual = None;
+                    out.actual_depth -= 1;
+                    if out.actual_depth == 0 {
+                        out.active_actual = None;
                     }
                 }
             }
@@ -476,6 +487,7 @@ fn parse_stream(
                         ]);
                         out.images.push(ImagePlacement {
                             xref: id.0,
+                            generation: id.1,
                             width: width as u32,
                             height: height as u32,
                             bbox,
@@ -509,7 +521,7 @@ fn parse_stream(
         }
     }
     ensure!(
-        marks.is_empty() && saves.is_empty(),
+        marks.is_empty() && saves.is_empty() && out.actual_depth == initial_depth,
         "unbalanced page content state"
     );
     Ok(())
@@ -533,13 +545,20 @@ pub(crate) fn parse_page(doc: &Document, page: ObjectId) -> Result<Parsed> {
         .position(|id| *id == page)
         .context("page not in tree")?;
     let g = pdf::geometry(doc)?;
+    parse_at(doc, page, &g[index])
+}
+pub(crate) fn parse_at(
+    doc: &Document,
+    page: ObjectId,
+    geometry: &pdf::PageGeometry,
+) -> Result<Parsed> {
     let mut out = Parsed::default();
     parse_stream(
         doc,
         &page_stream(doc, page)?,
         &resource_dict(doc, page)?,
         State::default(),
-        &g[index],
+        geometry,
         &mut HashSet::new(),
         &mut out,
     )?;
@@ -547,6 +566,9 @@ pub(crate) fn parse_page(doc: &Document, page: ObjectId) -> Result<Parsed> {
 }
 pub fn page_text(doc: &Document, page: ObjectId) -> Result<String> {
     let parsed = parse_page(doc, page)?;
+    logical(doc, &parsed)
+}
+pub(crate) fn logical(doc: &Document, parsed: &Parsed) -> Result<String> {
     let language = doc
         .catalog()?
         .get(b"Lang")

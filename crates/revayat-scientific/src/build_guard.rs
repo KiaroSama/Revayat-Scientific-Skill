@@ -262,6 +262,17 @@ impl BuildGuard {
     ) -> Result<()> {
         Self::deliver_with_identity(path, MAX_FILE_BYTES, boundary, file_identity)
     }
+    fn check_snapshot(&self, path: &Path) -> Result<()> {
+        let current = Self::check(path, None)?;
+        ensure!(
+            self.schema == current.schema
+                && self.inputs == current.inputs
+                && self.outputs == current.outputs
+                && self.rendered == current.rendered,
+            "checked build record changed during publication"
+        );
+        Ok(())
+    }
     pub fn deliver_with_identity(
         path: &Path,
         max_bytes: u64,
@@ -306,8 +317,9 @@ impl BuildGuard {
                 && inspect(&stage, Some(max_bytes))?.sha256 == digest,
             "PDF changed during delivery staging"
         );
-        Self::check(path, None)?;
+        guard.check_snapshot(path)?;
         boundary(DeliveryBoundary::BeforePublication, working, &stage)?;
+        guard.check_snapshot(path)?;
         ensure!(
             inspect(&stage, Some(max_bytes))?.sha256 == digest,
             "delivery staging changed before publication"
@@ -316,7 +328,13 @@ impl BuildGuard {
             &[(stage, target.clone())],
             &guard.protected(path),
             Some(max_bytes),
-            |_, _| Ok(()),
+            |phase, _| {
+                use crate::publication::Boundary;
+                if matches!(phase, Boundary::BeforeReplace | Boundary::BeforeFinalize) {
+                    guard.check_snapshot(path)?;
+                }
+                Ok(())
+            },
             &mut inspect,
         )?;
         ensure!(
@@ -340,7 +358,7 @@ impl BuildGuard {
         staged: &[PathBuf],
         max_bytes: usize,
         max_pixels: u64,
-        boundary: impl FnMut(crate::publication::Boundary, &Path) -> Result<()>,
+        mut boundary: impl FnMut(crate::publication::Boundary, &Path) -> Result<()>,
     ) -> Result<()> {
         ensure!(
             max_bytes > 0
@@ -359,6 +377,7 @@ impl BuildGuard {
             "preview batch must contain every planned role"
         );
         let mut entries = vec![];
+        let mut digests = vec![];
         for (input, output) in staged.iter().zip(&guard.outputs[2..]) {
             ensure!(
                 std::path::absolute(input)?.parent() == std::path::absolute(path)?.parent()
@@ -389,13 +408,37 @@ impl BuildGuard {
                 "empty or oversized preview"
             );
             reader().decode().context("preview is not a complete PNG")?;
-            entries.push((input.clone(), output.clone()));
+            digests.push(crate::resource::sha256(&bytes));
+            entries.push((
+                crate::publication::absolute(input)?,
+                crate::publication::absolute(output)?,
+            ));
         }
         crate::publication::publish_observed(
             &entries,
             &guard.protected(path),
             Some(max_bytes as u64),
-            boundary,
+            |phase, path_seen| {
+                use crate::publication::Boundary;
+                boundary(phase, path_seen)?;
+                if matches!(phase, Boundary::BeforeReplace | Boundary::BeforeFinalize) {
+                    guard.check_snapshot(path)?;
+                    for ((stage, destination), digest) in entries.iter().zip(&digests) {
+                        let candidate = if phase == Boundary::BeforeFinalize {
+                            destination
+                        } else if destination == path_seen {
+                            stage
+                        } else {
+                            continue;
+                        };
+                        ensure!(
+                            file_identity(candidate, Some(max_bytes as u64))?.sha256 == *digest,
+                            "preview differs from its admitted PNG bytes"
+                        );
+                    }
+                }
+                Ok(())
+            },
         )
     }
 }

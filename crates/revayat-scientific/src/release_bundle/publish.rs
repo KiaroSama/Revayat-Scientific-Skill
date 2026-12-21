@@ -1,5 +1,6 @@
 //! Network publication begins only after local archive and owner signature verification.
 use super::*;
+use crate::identity::Fingerprint;
 use reqwest::{
     Method, StatusCode,
     blocking::{Client, Response},
@@ -84,7 +85,23 @@ impl ReleaseApi for GitHubRelease {
 }
 fn release_body() -> String {
     format!(
-        "Each Windows or Linux archive (x64 and arm64) ships one executable. Extract into a fresh directory when upgrading. The six-stage translation workflow includes separate Persian editing and rendered-page checks with Vazirmatn. Figure preparation skips unnecessary analysis for ordinary RGB images. Use `--compute cpu` for CPU-only processing or `--compute gpu` for eligible image operations with CPU fallback.\n\nCheck the project GPG fingerprint `{FINGERPRINT}` before importing the key.\n```text\ngpg --import release-signing-public-key.asc\ngpg --verify SHA256SUMS.asc SHA256SUMS\nsha256sum --check SHA256SUMS\n```\n\nEach ZIP has a detached signature and GitHub build provenance. Windows executables carry timestamped Authenticode signatures from a self-signed project certificate (SHA-256 `FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607`). Windows does not trust this certificate by default."
+        r#"## Changes in 2.7
+
+- Document builds check reviewed input revisions before publishing. PDF text extraction handles PDFDocEncoding and marked Unicode strings, checks page geometry, and reports which OCR pages still need recognition review. PDF merging checks links and bookmarks before copying.
+- Form filling updates the owning field, preserves choice export values and uses the display label in the visible appearance.
+- Image export preserves image and mask identities, validates raster previews and counts the manifest in the output budget. Figure crops use the renderer's pixel bounds and refuse unsupported sheared placements.
+- Installation checks recovery data, installation ownership and the exact staged payload before activation, with bounded file copying.
+
+Each Windows or Linux archive (x64 and arm64) ships one executable. Extract into a fresh directory when upgrading. The six-stage translation workflow includes separate Persian editing and rendered-page checks with Vazirmatn. Use `--compute cpu` for CPU-only processing or `--compute gpu` for eligible image operations with CPU fallback.
+
+Check the project GPG fingerprint `{FINGERPRINT}` before importing the key.
+```text
+gpg --import release-signing-public-key.asc
+gpg --verify SHA256SUMS.asc SHA256SUMS
+sha256sum --check SHA256SUMS
+```
+
+Each ZIP has a detached signature and GitHub build provenance. Windows executables carry timestamped Authenticode signatures from a self-signed project certificate (SHA-256 `FE09B5700867C2D300CF528A9B63BCABD387A1FC2EF1522579D9B1F40160A607`). Windows does not trust this certificate by default."#
     )
 }
 fn asset_names(tag: &str) -> Vec<String> {
@@ -109,18 +126,7 @@ pub(super) fn publish(dir: &Path, tag: &str) -> Result<()> {
             Ok((name, fingerprint))
         })
         .collect::<Result<Vec<_>>>()?;
-    let repo = environment("GITHUB_REPOSITORY")?;
-    let parts = repo.split('/').collect::<Vec<_>>();
-    let valid_repo = parts.len() == 2
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && *part != "."
-                && *part != ".."
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-        });
-    ensure!(valid_repo, "invalid release repository");
+    let repo = gate::repository()?;
     let sha = source::normalized_sha(&environment("GITHUB_SHA")?)?;
     let token = std::env::var("GH_TOKEN")
         .map_err(|_| anyhow::anyhow!("GH_TOKEN is required for publication"))?;
@@ -162,19 +168,30 @@ fn publish_verified(
     dir: &Path,
     tag: &str,
     sha: &str,
-    uploads: Vec<(String, crate::identity::Fingerprint)>,
+    uploads: Vec<(String, Fingerprint)>,
 ) -> Result<()> {
     let sha = source::normalized_sha(sha)?;
+    for (name, fingerprint) in &uploads {
+        check_local_asset(dir, name, fingerprint)?;
+    }
+    let check = |api: &mut _| -> Result<[(u64, u64); 2]> {
+        gate::check_current(&sha, |path| {
+            ReleaseApi::get(api, path)?.context("required release evidence is missing")
+        })
+    };
+    let evidence = check(api)?;
     let tag_existed = require_remote_tag(api, tag, &sha)?;
-    let release = if let Some(release) = api.get(&format!("releases/tags/{tag}"))? {
-        release
-    } else {
-        api.json(
+    let release = match api.get(&format!("releases/tags/{tag}"))? {
+        Some(published) => published,
+        None => match listed_draft(api, tag)? {
+            Some(draft) => draft,
+            None => api.json(
             Method::POST,
             "releases",
             &json!({"tag_name":tag, "target_commitish":sha,
             "name":format!("Revayat Scientific {tag}"), "draft":true, "prerelease":false, "body":release_body()}),
-        )?
+            )?,
+        },
     };
     let id = release["id"]
         .as_u64()
@@ -184,56 +201,76 @@ fn publish_verified(
         "GitHub release identity differs from the requested tag"
     );
     let release_path = format!("releases/{id}");
-    // List every asset, including later pages, before replacing only the same owned names.
-    let mut old_assets = Vec::new();
-    let mut complete = false;
-    for page in 1..=100 {
-        let page_value = api
-            .get(&format!("{release_path}/assets?per_page=100&page={page}"))?
-            .context("GitHub release asset listing is missing")?;
-        let rows = page_value
-            .as_array()
-            .context("GitHub release asset listing is invalid")?;
-        old_assets.extend(rows.iter().cloned());
-        if rows.len() < 100 {
-            complete = true;
-            break;
-        }
+    let draft = release["draft"]
+        .as_bool()
+        .context("GitHub release draft state is missing")?;
+    if draft {
+        let target = release["target_commitish"]
+            .as_str()
+            .context("GitHub release draft has no source revision")?;
+        ensure!(
+            source::normalized_sha(target)? == sha,
+            "GitHub release draft differs from the built source revision"
+        );
     }
-    ensure!(complete, "GitHub release asset listing exceeds page limit");
-    // Stage a rerun as draft too, so incomplete replacements never advertise a finished release.
+    let old_assets = listed_assets(api, &release_path)?;
+    if !draft {
+        ensure!(
+            tag_existed,
+            "published release tag does not resolve to the built revision"
+        );
+        validate_manifest(&old_assets, &uploads)
+            .context("published release has a different asset set")?;
+        ensure!(
+            require_remote_tag(api, tag, &sha)?,
+            "published release tag disappeared"
+        );
+        ensure!(
+            check(api)? == evidence,
+            "prepublication workflow evidence changed"
+        );
+        return Ok(());
+    }
     api.json(
         Method::PATCH,
         &release_path,
         &json!({"tag_name": tag, "draft": true, "target_commitish": sha}),
     )?;
-    for (name, fingerprint) in uploads {
-        for asset in old_assets
-            .iter()
-            .filter(|asset| asset["name"].as_str() == Some(name.as_str()))
-        {
-            let asset_id = asset["id"]
-                .as_u64()
-                .context("GitHub release asset ID missing")?;
-            api.delete(&format!("releases/assets/{asset_id}"))?;
-        }
+    for (name, fingerprint) in &uploads {
+        check_local_asset(dir, name, fingerprint)?;
         let bytes = crate::resource::bounded_read(
-            &dir.join(&name),
+            &dir.join(name),
             crate::distribution::MAX_PAYLOAD_BYTES as usize,
         )?;
         use sha2::{Digest, Sha256};
         let unchanged = bytes.len() as u64 == fingerprint.size
             && format!("{:x}", Sha256::digest(&bytes)) == fingerprint.sha256;
         ensure!(unchanged, "verified release asset changed before upload");
-        let uploaded = api.upload(id, &name, bytes)?;
-        let matches =
-            uploaded["name"].as_str() == Some(name.as_str()) && uploaded["state"] == "uploaded";
-        ensure!(matches, "GitHub release upload was not finalized");
+        for asset in old_assets
+            .iter()
+            .filter(|asset| asset["name"] == name.as_str())
+        {
+            let asset_id = asset["id"]
+                .as_u64()
+                .filter(|value| *value > 0)
+                .context("GitHub release asset ID missing")?;
+            api.delete(&format!("releases/assets/{asset_id}"))?;
+        }
+        let uploaded = api
+            .upload(id, name, bytes)
+            .with_context(|| format!("draft retained after upload failed for {name}"))?;
+        check_asset(&uploaded, name, fingerprint)?;
     }
+    let assets = listed_assets(api, &release_path)?;
+    validate_manifest(&assets, &uploads)?;
     let tag_present = require_remote_tag(api, tag, &sha)?;
     ensure!(
         !tag_existed || tag_present,
         "release tag disappeared during publication"
+    );
+    ensure!(
+        check(api)? == evidence,
+        "prepublication workflow evidence changed"
     );
     let published = api.json(
         Method::PATCH,
@@ -244,6 +281,91 @@ fn publish_verified(
         published["tag_name"] == tag && published["draft"] == false,
         "GitHub did not confirm publication under the requested tag {tag}"
     );
+    Ok(())
+}
+
+fn check_local_asset(dir: &Path, name: &str, expected: &Fingerprint) -> Result<()> {
+    let path = dir.join(name);
+    ensure!(
+        !crate::identity::is_link(&path)?
+            && crate::identity::file_identity(&path, Some(crate::distribution::MAX_PAYLOAD_BYTES))?
+                == *expected,
+        "verified release asset changed: {name}"
+    );
+    Ok(())
+}
+
+fn listed_assets(api: &mut impl ReleaseApi, release_path: &str) -> Result<Vec<Value>> {
+    let mut assets = Vec::new();
+    for page in 1..=100 {
+        let value = api
+            .get(&format!("{release_path}/assets?per_page=100&page={page}"))?
+            .context("GitHub release asset listing is missing")?;
+        let rows = value
+            .as_array()
+            .context("GitHub release asset listing is invalid")?;
+        assets.extend(rows.iter().cloned());
+        if rows.len() < 100 {
+            return Ok(assets);
+        }
+    }
+    anyhow::bail!("GitHub release asset listing exceeds page limit")
+}
+
+fn listed_draft(api: &mut impl ReleaseApi, tag: &str) -> Result<Option<Value>> {
+    let mut draft = None;
+    for page in 1..=100 {
+        let value = api
+            .get(&format!("releases?per_page=100&page={page}"))?
+            .context("GitHub release listing is missing")?;
+        let rows = value
+            .as_array()
+            .context("GitHub release listing is invalid")?;
+        ensure!(
+            rows.len() <= 100,
+            "GitHub release listing exceeds page size"
+        );
+        for row in rows {
+            let listed_tag = row["tag_name"]
+                .as_str()
+                .context("GitHub listed release tag is missing")?;
+            if listed_tag == tag {
+                ensure!(draft.is_none(), "GitHub release tag occurs more than once");
+                ensure!(row["draft"] == true, "GitHub release is no longer a draft");
+                draft = Some(row.clone());
+            }
+        }
+        if rows.len() < 100 {
+            return Ok(draft);
+        }
+    }
+    anyhow::bail!("GitHub release listing exceeds page limit")
+}
+
+fn check_asset(asset: &Value, name: &str, expected: &Fingerprint) -> Result<()> {
+    ensure!(
+        asset["name"] == name
+            && asset["id"].as_u64().is_some_and(|id| id > 0)
+            && asset["state"] == "uploaded"
+            && asset["size"].as_u64() == Some(expected.size)
+            && asset["digest"] == format!("sha256:{}", expected.sha256),
+        "GitHub release asset receipt does not match {name}"
+    );
+    Ok(())
+}
+
+fn validate_manifest(assets: &[Value], uploads: &[(String, Fingerprint)]) -> Result<()> {
+    for (name, expected) in uploads {
+        let mut matching = assets.iter().filter(|asset| asset["name"] == name.as_str());
+        let asset = matching
+            .next()
+            .with_context(|| format!("GitHub release asset missing: {name}"))?;
+        ensure!(
+            matching.next().is_none(),
+            "GitHub release asset name is not unique: {name}"
+        );
+        check_asset(asset, name, expected)?;
+    }
     Ok(())
 }
 

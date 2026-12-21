@@ -3,7 +3,13 @@ use std::cell::RefCell;
 mod abi {
     use super::*;
     pub type Handle = *mut core::ffi::c_void;
-    std::thread_local! { static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) }; }
+    std::thread_local! {
+        static OUTPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        static RESPONSE: std::cell::Cell<Option<(i32, u32)>> = const { std::cell::Cell::new(None) };
+    }
+    pub fn respond(status: i32, count: u32) {
+        RESPONSE.set(Some((status, count)));
+    }
     pub unsafe fn write_file(
         handle: Handle,
         bytes: *const u8,
@@ -13,13 +19,15 @@ mod abi {
     ) -> i32 {
         assert_eq!(handle as usize, 1);
         assert!(count <= 256 && overlapped.is_null());
+        let (status, delivered) = RESPONSE.take().unwrap_or((1, count));
+        assert!(delivered <= count);
         // Only the real portable emit slice reaches this test-only transport sink.
         OUTPUT.with(|output| {
             *output.borrow_mut() =
-                unsafe { core::slice::from_raw_parts(bytes, count as usize) }.to_vec();
+                unsafe { core::slice::from_raw_parts(bytes, delivered as usize) }.to_vec();
         });
-        unsafe { written.write(count) };
-        1
+        unsafe { written.write(delivered) };
+        status
     }
     pub unsafe fn exit_process(code: u32) -> ! {
         std::panic::panic_any(code)
@@ -34,6 +42,27 @@ mod abi {
 mod module;
 #[path = "native/emit.rs"]
 mod native;
+
+#[test]
+fn emit_refuses_incomplete_writes() {
+    let input = [b'a'; 256];
+    let emit_failure = |handle: usize, bytes: &[u8]| {
+        let error = std::panic::catch_unwind(|| native::emit(handle as abi::Handle, bytes, 125))
+            .expect_err("invalid or incomplete writes must exit");
+        assert_eq!(error.downcast_ref::<u32>(), Some(&125));
+    };
+    emit_failure(0, &input);
+    emit_failure(usize::MAX, &input);
+    emit_failure(1, &[0; 257]);
+    for (status, count) in [(0, 0), (1, 255), (1, 1), (0, 0)] {
+        abi::respond(status, count);
+        emit_failure(1, &input);
+        assert_eq!(abi::output(), input[..count as usize]);
+        native::emit(1usize as abi::Handle, &input, 125);
+        assert_eq!(abi::output(), input);
+    }
+}
+
 pub(super) fn check() {
     module::check_validation();
     for value in (0..=255u32).chain([0x01020304, 0x01234567, 0x89abcdef, 0xdeadbeef, u32::MAX]) {

@@ -24,6 +24,45 @@ pub(crate) fn allowed(
     })
 }
 
+pub(crate) fn physical_newlines(text: &str) -> Vec<u32> {
+    text.bytes()
+        .enumerate()
+        .filter_map(|(pos, byte)| {
+            (byte == b'\n' || (byte == b'\r' && text.as_bytes().get(pos + 1) != Some(&b'\n')))
+                .then_some(pos as u32)
+        })
+        .collect()
+}
+
+pub(super) fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in spans {
+        if end <= start {
+            continue;
+        }
+        if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+            last.1 = last.1.max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+pub(super) fn contains_span(spans: &[(usize, usize)], pos: usize) -> bool {
+    contains_span_by(spans, pos, |(start, _)| *start)
+}
+
+fn contains_span_by(
+    spans: &[(usize, usize)],
+    pos: usize,
+    key: impl FnMut(&(usize, usize)) -> usize,
+) -> bool {
+    let index = partition_index(spans, key, pos);
+    index > 0 && pos < spans[index - 1].1
+}
+
 pub(crate) struct DelimiterIndex {
     start: usize,
     ends: Vec<u32>,
@@ -72,6 +111,30 @@ impl DelimiterIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn waiver_lookup_bounds_protected_span_visits_unit() {
+        for count in [128, 256, 1024] {
+            let spans = merge_spans(
+                (0..count)
+                    .flat_map(|i| [(4 * i + 1, 4 * i + 3), (4 * i + 2, 4 * i + 3)])
+                    .collect(),
+            );
+            assert_eq!(spans.len(), count);
+            let mut reads = 0;
+            for pos in 0..4 * count + 1 {
+                assert_eq!(
+                    contains_span_by(&spans, pos, |span| {
+                        reads += 1;
+                        span.0
+                    }),
+                    spans.iter().any(|&(start, end)| start <= pos && pos < end)
+                );
+            }
+            let bound = (4 * count + 1) * ((usize::BITS - count.leading_zeros()) as usize + 1);
+            assert!(reads <= bound, "count={count}, reads={reads}");
+        }
+    }
 
     #[test]
     fn optional_brackets_preserve_nested_offsets_and_unmatched_boundaries() {

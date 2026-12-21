@@ -11,11 +11,11 @@ use std::path::{Component, Path, PathBuf};
 use unicode_casefold::UnicodeCaseFold;
 #[path = "publication_cancellation.rs"]
 mod cancellation;
-pub(crate) use cancellation::retain_cancellation_after;
 pub use cancellation::{
     Cancellation, RecoveryFailures, RetainedPrimary, cancelled, retain_cancellation,
     retain_recovery,
 };
+pub(crate) use cancellation::{PendingRecovery, retain_cancellation_after};
 
 pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
     let raw = std::path::absolute(path)?;
@@ -461,11 +461,13 @@ pub fn publish_with_identity(
     if operation.is_ok() {
         if let Err(error) = observe_cleanup(&mut plans, max_bytes, &mut boundary) {
             return Err(if cancelled(&error) {
-                retain_cancellation(None, error)
-                    .context("publication cleanup cancelled; owned recovery records retained")
+                retain_cancellation(None, error).context(PendingRecovery(
+                    "publication cleanup cancelled; owned recovery records retained",
+                ))
             } else {
-                retain_recovery(None, vec![error])
-                    .context("publication cleanup needs recovery; owned records retained")
+                retain_recovery(None, vec![error]).context(PendingRecovery(
+                    "publication cleanup needs recovery; owned records retained",
+                ))
             });
         }
         cleanup_observed = true;
@@ -533,7 +535,9 @@ pub fn publish_with_identity(
                     restored.unwrap_err(),
                     secondary,
                 )
-                .context("publication rollback cancelled; owned recovery records retained"));
+                .context(PendingRecovery(
+                    "publication rollback cancelled; owned recovery records retained",
+                )));
             }
             if let Err(restore_error) = restored {
                 // A native operation can complete before its caller observes an
@@ -563,8 +567,11 @@ pub fn publish_with_identity(
         }
     }
     if !failures.is_empty() {
-        return Err(retain_recovery(operation.err(), secondary)
-            .context("publication rollback needs recovery; owned records retained"));
+        return Err(
+            retain_recovery(operation.err(), secondary).context(PendingRecovery(
+                "publication rollback needs recovery; owned records retained",
+            )),
+        );
     }
     let operation = if secondary.is_empty() {
         operation
@@ -634,11 +641,13 @@ pub fn publish_with_identity(
     })();
     if let Err(error) = cleanup {
         return Err(if cancelled(&error) {
-            retain_cancellation(operation.err(), error)
-                .context("publication cleanup cancelled; owned recovery records retained")
+            retain_cancellation(operation.err(), error).context(PendingRecovery(
+                "publication cleanup cancelled; owned recovery records retained",
+            ))
         } else {
-            retain_recovery(operation.err(), vec![error])
-                .context("publication cleanup needs recovery; owned records retained")
+            retain_recovery(operation.err(), vec![error]).context(PendingRecovery(
+                "publication cleanup needs recovery; owned records retained",
+            ))
         });
     }
     operation

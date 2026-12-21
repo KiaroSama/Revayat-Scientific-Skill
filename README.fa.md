@@ -136,11 +136,13 @@ revayat-scientific pdf --help
 
 ## بدون پوسته
 
-ریپو یا آرشیو `.skill` را به ایجنت بدهید و اجرای نه مرحلهٔ [SKILL.md](skills/revayat-scientific/SKILL.md) را بخواهید. ابزار فایل برای ترجمه و ثبت واژه‌نامه کافی است؛ بررسی‌های اجرایی به برنامهٔ بومی و پیش‌نیازهای اعلام‌شده نیاز دارند. بررسی انجام‌نشده را موفق اعلام نکنید.
+مخزن یا آرشیو `.skill` را به ایجنت بدهید و از او بخواهید نه گام اجرایی [راهنمای مهارت](skills/revayat-scientific/SKILL.md) را دنبال کند. ابزارهای فایل برای ترجمه و ثبت واژه‌نامه کافی‌اند. بررسی‌های اجرایی به برنامهٔ بومی و ابزارهای معرفی‌شده نیاز دارند. بررسی انجام‌نشده را موفق اعلام نکنید.
 
 ## معماری
 
 ### شش مرحلهٔ ترجمه و بازبینی
+
+گام‌های ۱ تا ۴ برای آماده‌سازی منبع و فایل‌های جانبی‌اند. گام ۵ مرحله‌های ۱ تا ۲ را پوشش می‌دهد و گام‌های ۶ تا ۹ به مرحله‌های ۳ تا ۶ اختصاص دارند. پیش از واگذاری کار به ایجنت‌های دیگر، رضایت کاربر را بگیرید.
 
 ۱. مترجم متن را با واژه‌نامهٔ مشترک ترجمه می‌کند و بخش‌های مبهم را مشخص می‌کند.
 ۲. صفحه‌آرا متن، جدول‌ها، فرمول‌ها و شکل‌های اصلی را با قلم وزیرمتن می‌چیند.
@@ -161,19 +163,33 @@ revayat-scientific pdf --help
 - [معماری](docs/architecture.md)
 - [یکپارچگی نصب](docs/installation-integrity.md)
 - [تست امنیت](docs/security-testing.md)
-- [اسکیل نه‌مرحله‌ای](skills/revayat-scientific/SKILL.md)
+- [راهنمای نه گام اجرایی](skills/revayat-scientific/SKILL.md)
 - [خروجی PDF](skills/revayat-scientific/references/pdf-output.md)
 - [DOCX](skills/revayat-scientific/references/docx.md) و [پردازش PDF](skills/revayat-scientific/references/pdf-processing.md)
 
 ## توسعه
 
-پس از هر بار ارسال تغییرات، گردش CI را برای همان نسخه با شناسهٔ کامل نسخهٔ پایه اجرا کنید. اسکن Gitleaks برای همهٔ شاخه‌ها و تگ‌ها خودکار است. پوشش توابع در مجموع آزمون‌های لینوکس باید بیش از ۸۵ درصد باشد. [راهنمای توسعه](docs/development.md)
+### بررسی‌های محلی نگه‌دارندگان
 
 <div dir="ltr">
 
 ```console
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked -p revayat-scientific --test distribution_package -- host_guides_describe_one_executable --test-threads=1
+```
+
+</div>
+
+### بررسی در محیط میزبانی‌شده
+
+مجموعهٔ کامل آزمون‌ها، سنجش پوشش، آزمون‌های کارایی و ساخت نسخهٔ انتشار را در محیط میزبانی‌شدهٔ CI اجرا کنید.
+
+پس از هر بار ارسال تغییرات، گردش CI را برای همان نسخه با شناسهٔ کامل نسخهٔ پایه اجرا کنید. اسکن Gitleaks برای همهٔ شاخه‌ها و تگ‌ها خودکار است. پوشش توابع در مجموع آزمون‌های لینوکس باید بیش از ۸۵ درصد باشد. [راهنمای توسعه](docs/development.md)
+
+<div dir="ltr">
+
+```console
 cargo build --locked --workspace --all-targets
 cargo build --locked --release --workspace --bins
 cargo run --locked --bin revayat-test-runner -- --tier portable --profile debug --output execution/portable-debug.json --timeout 1800
