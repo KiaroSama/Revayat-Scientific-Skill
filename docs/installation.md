@@ -73,7 +73,7 @@ A manifest supplies discovery metadata. Check your client's plugin list and run
 `revayat-scientific --version` from the installed bundle to confirm the active
 version. A host may require explicit trust or a restart.
 
-### Verify release 2.7
+### Verify release 2.8
 
 Check the GitHub provenance and the pinned GPG key before extracting the ZIP.
 For example, run these commands from a directory containing the matching release
@@ -85,7 +85,7 @@ gpg --show-keys --fingerprint release-signing-public-key.asc
 gpg --import release-signing-public-key.asc
 gpg --verify SHA256SUMS.asc SHA256SUMS
 sha256sum --check SHA256SUMS
-gh attestation verify revayat-scientific-2.7-x86_64-pc-windows-msvc.zip --repo KiaroSama/Revayat-Scientific-Skill
+gh attestation verify revayat-scientific-2.8-x86_64-pc-windows-msvc.zip --repo KiaroSama/Revayat-Scientific-Skill
 ```
 
 The Windows executables use a self-signed, timestamped Authenticode certificate.

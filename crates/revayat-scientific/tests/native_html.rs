@@ -37,6 +37,49 @@ fn findings(body: &str) -> Vec<lint::Finding> {
     lint::check(&Source::load(&p).unwrap(), &[], None, "system-docs").unwrap()
 }
 #[test]
+fn split_isolate_checks_use_outermost_ltr_groups() {
+    let outer = "<span dir=ltr>OP_IF <bdi dir=ltr>OP_AND</bdi>\nOP_OR</span>";
+    let next = "<span dir=ltr>OP_NOTIF</span>";
+    for (body, expected) in [
+        (format!("{outer}/{next}"), vec![2]),
+        (outer.to_owned(), vec![]),
+        (format!("{outer} و {next}"), vec![]),
+    ] {
+        let lines: Vec<_> = findings(&body)
+            .iter()
+            .filter(|f| f.check == "split-isolate")
+            .map(|f| f.line)
+            .collect();
+        assert_eq!(lines, expected, "{body}");
+    }
+}
+#[test]
+fn html_image_alias_has_figure_and_void_semantics() {
+    for tag in ["img", "image"] {
+        let body = format!("<{tag} dir=ltr src='missing.png'>كي");
+        let model = live(&body);
+        assert_eq!(model.html.image_references().len(), 1, "{tag}");
+        assert_eq!(model.html.image_references()[0].1, "missing.png", "{tag}");
+        let result = findings(&body);
+        for check in ["missing-image", "arabic-letters"] {
+            assert!(result.iter().any(|f| f.check == check), "{tag}: {check}");
+        }
+        let result = findings(&format!("<{tag} src='missing.png'>متن"));
+        assert!(
+            result.iter().any(|f| f.check == "figure-direction"),
+            "{tag}"
+        );
+    }
+    let model = model("<svg><image href='owned.png'/></svg>");
+    assert!(
+        model
+            .html
+            .nodes
+            .iter()
+            .any(|node| node.namespace == "svg" && node.tag == "image")
+    );
+}
+#[test]
 fn test_rcdata_comment_text_never_grants_a_waiver() {
     for tag in ["textarea", "title"] {
         for slash in ["", "/"] {

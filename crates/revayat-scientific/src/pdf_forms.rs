@@ -441,7 +441,7 @@ fn text_appearance(
             fonts.set("RvForm", font);
             resources.set("Font", fonts);
         }
-        operations = appearance_ops::retained(stream)?;
+        operations = appearance_ops::retained(doc, stream, f64::from(width), f64::from(height))?;
     }
     operations.extend(shaped);
     Ok(doc.add_object(Stream::new(dictionary!{"Type"=>"XObject","Subtype"=>"Form","BBox"=>vec![0.into(),0.into(),width.into(),height.into()],"Resources"=>resources},Content{operations}.encode()?)))

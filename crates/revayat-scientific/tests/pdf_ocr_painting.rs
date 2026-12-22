@@ -92,6 +92,29 @@ fn test_empty_layer_is_not_claimed_as_success() {
 }
 
 #[test]
+fn ocr_layer_positions_ignore_source_graphics_state() {
+    let x = Fixture::new();
+    let mut source = blank();
+    let page = pages(&source)[0];
+    source
+        .add_page_contents(page, b"20 230 360 50 re S 2 0 0 2 0 0 cm".to_vec())
+        .unwrap();
+    x.save(source);
+    let before = fs::read(&x.source).unwrap();
+
+    pdf_ocr::ocr_with_backend(&x.source, &x.output, |_, _| Ok(layer(None))).unwrap();
+    let report_path = x.temp.path().join("tables.json");
+    revayat_scientific::pdf_extract::extract_tables(&x.output, &report_path).unwrap();
+    let report: serde_json::Value =
+        serde_json::from_slice(&fs::read(report_path).unwrap()).unwrap();
+    assert_eq!(
+        report["pages"][0]["tables"][0]["cells"],
+        serde_json::json!([["OCRMarker Untouched source 1"]])
+    );
+    assert_eq!(fs::read(&x.source).unwrap(), before);
+}
+
+#[test]
 fn mixed_ocr_reports_empty_pages() {
     let x = Fixture::new();
     let mut d = document(3);

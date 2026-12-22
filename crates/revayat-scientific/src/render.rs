@@ -413,7 +413,7 @@ pub fn render_html_with(
         BuildGuard::check(path, Some(&policy.resources))?;
     }
     fs::create_dir_all(output.parent().context("output parent missing")?)?;
-    let stage = tempfile::Builder::new()
+    let mut stage = tempfile::Builder::new()
         .prefix(".revayat-render-")
         .tempdir_in(output.parent().unwrap())?;
     let rendered = stage.path().join("document.pdf");
@@ -432,11 +432,12 @@ pub fn render_html_with(
         protected.extend(BuildGuard::check(path, Some(&policy.resources))?.protected(path));
     }
     let digest = file_hash(&rendered)?;
-    publish_files(
+    let publication = publish_files(
         &[(rendered, output.clone())],
         &protected,
         Some(MAX_FILE_BYTES),
-    )?;
+    );
+    crate::publication::retain_pending_stage(&mut stage, publication)?;
     if let Some(path) = guard {
         BuildGuard::seal(path, &output, &digest)?;
     }

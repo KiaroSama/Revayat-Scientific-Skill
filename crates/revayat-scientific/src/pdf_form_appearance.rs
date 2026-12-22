@@ -23,7 +23,12 @@ fn actual(op: &Operation) -> Option<&Object> {
     op.operands.get(1)?.as_dict().ok()?.get(b"ActualText").ok()
 }
 
-pub(super) fn retained(stream: &Stream) -> Result<Vec<Operation>> {
+pub(super) fn retained(
+    doc: &Document,
+    stream: &Stream,
+    width: f64,
+    height: f64,
+) -> Result<Vec<Operation>> {
     let bytes = crate::pdf_content::decoded(stream)?;
     let ops = Content::decode(&bytes)?.operations;
     check_properties(&ops)?;
@@ -111,7 +116,44 @@ pub(super) fn retained(stream: &Stream) -> Result<Vec<Operation>> {
         !in_text && marks.is_empty() && depth == 0,
         "unbalanced field appearance"
     );
-    Ok(output)
+    if output.is_empty() {
+        return Ok(output);
+    }
+    let Ok(bbox) = stream.dict.get(b"BBox") else {
+        ensure!(
+            !stream.dict.has(b"Matrix"),
+            "appearance matrix has no bounding box"
+        );
+        return Ok(output);
+    };
+    let bbox = crate::pdf::rectangle(resolved(doc, bbox)?)?;
+    let matrix = stream
+        .dict
+        .get(b"Matrix")
+        .ok()
+        .map(|m| resolved(doc, m))
+        .transpose()?;
+    let mapped = crate::pdf_content::fit_form_matrix(bbox, matrix, width, height)?;
+    if bbox == [0., 0., width, height] && mapped == [1., 0., 0., 1., 0., 0.] {
+        return Ok(output);
+    }
+    // The previous Form's bounding box was also a clip. Preserve both
+    // its mapping and clipping when drawing in the new canonical Form.
+    let clip = [bbox[0], bbox[1], bbox[2] - bbox[0], bbox[3] - bbox[1]].map(|v| v as f32);
+    ensure!(
+        clip.iter().all(|value| value.is_finite()) && clip[2] > 0. && clip[3] > 0.,
+        "appearance clipping rectangle exceeds PDF number range"
+    );
+    let mut operations = vec![
+        Operation::new("q", vec![]),
+        Operation::new("cm", mapped.map(|v| Object::Real(v as f32)).to_vec()),
+        Operation::new("re", clip.map(Object::Real).to_vec()),
+        Operation::new("W", vec![]),
+        Operation::new("n", vec![]),
+    ];
+    operations.extend(output);
+    operations.push(Operation::new("Q", vec![]));
+    Ok(operations)
 }
 
 pub(super) fn verify(doc: &Document, widget: &Dictionary, expected: &str) -> Result<()> {

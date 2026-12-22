@@ -559,7 +559,10 @@ impl OperationLog {
             })
             .ok();
         if file.is_none() {
-            eprintln!("{name}: file logging unavailable; using stderr");
+            let _ = writeln!(
+                std::io::stderr(),
+                "{name}: file logging unavailable; using stderr"
+            );
         }
         let path = file.as_ref().map(|_| path);
         let mut log = Self {
@@ -592,11 +595,22 @@ impl OperationLog {
         let stamp = utc_timestamp(seconds).unwrap_or_else(|_| "unknown UTC".into());
         let line = format!("[{stamp}] [{level}] [{}] {message}\n", self.name);
         if let Some(file) = &mut self.file {
-            let _ = file.write_all(line.as_bytes());
-            let _ = file.flush();
-        } else {
-            eprint!("{line}");
+            if file
+                .write_all(line.as_bytes())
+                .and_then(|()| file.flush())
+                .is_ok()
+            {
+                return;
+            }
+            self.file = None;
+            self.path = None;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{}: file logging unavailable; using stderr",
+                self.name
+            );
         }
+        let _ = std::io::stderr().write_all(line.as_bytes());
     }
     pub fn info(&mut self, message: &str) {
         self.write("INFO", message);
@@ -666,5 +680,30 @@ pub fn run_supervised(spec: &CommandSpec) -> Result<CommandOutput> {
         owned.env.extend(scope.environment());
         let result = run(&owned);
         with_command_cleanup(result, scope.finish())
+    }
+}
+
+#[cfg(test)]
+mod operation_log_tests {
+    use super::*;
+
+    #[test]
+    fn operation_log_falls_back_after_file_write_failure() -> Result<()> {
+        let fixture = tempfile::tempdir()?;
+        let path = fixture.path().join("read-only.log");
+        std::fs::write(&path, b"original log")?;
+        let mut log = OperationLog {
+            name: "probe".into(),
+            file: Some(File::open(&path)?),
+            level: 1,
+            started: Instant::now(),
+            path: Some(path.clone()),
+        };
+        log.info("controlled file write failure");
+        assert!(log.file.is_none());
+        assert!(log.path().is_none());
+        assert_eq!(std::fs::read(path)?, b"original log");
+        log.info("subsequent fallback message");
+        Ok(())
     }
 }

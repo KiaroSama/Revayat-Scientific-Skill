@@ -81,6 +81,47 @@ fn bounds(points: &[[f64; 2]]) -> [f64; 4] {
     }
     r
 }
+
+pub(crate) fn fit_form_matrix(
+    bbox: [f64; 4],
+    form_matrix: Option<&Object>,
+    width: f64,
+    height: f64,
+) -> Result<Matrix> {
+    let original = form_matrix
+        .map(|value| matrix(value.as_array()?))
+        .transpose()?
+        .unwrap_or(IDENTITY);
+    let determinant = original[0] * original[3] - original[1] * original[2];
+    ensure!(
+        determinant.is_finite() && determinant != 0.,
+        "degenerate appearance matrix"
+    );
+    let extent = bounds(&[
+        point(original, bbox[0], bbox[1]),
+        point(original, bbox[0], bbox[3]),
+        point(original, bbox[2], bbox[1]),
+        point(original, bbox[2], bbox[3]),
+    ]);
+    let sx = width / (extent[2] - extent[0]);
+    let sy = height / (extent[3] - extent[1]);
+    ensure!(
+        sx.is_finite() && sy.is_finite() && sx > 0. && sy > 0.,
+        "invalid appearance geometry"
+    );
+    let mapped = compose([sx, 0., 0., sy, -sx * extent[0], -sy * extent[1]], original);
+    let serialized = mapped.map(|value| f64::from(value as f32));
+    ensure!(
+        serialized.iter().all(|value| value.is_finite()),
+        "appearance matrix exceeds PDF number range"
+    );
+    ensure!(
+        serialized[0] * serialized[3] - serialized[1] * serialized[2] != 0.,
+        "appearance matrix becomes degenerate at PDF number precision"
+    );
+    Ok(mapped)
+}
+
 fn display(m: Matrix, g: &pdf::PageGeometry) -> Matrix {
     let c = g.cropbox;
     let base = [1., 0., 0., -1., -c[0], c[3]];

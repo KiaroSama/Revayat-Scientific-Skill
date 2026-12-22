@@ -17,6 +17,20 @@ pub use cancellation::{
 };
 pub(crate) use cancellation::{PendingRecovery, retain_cancellation_after};
 
+/// Recovery journals may still name uncommitted files in the caller's stage.
+pub(crate) fn retain_pending_stage(
+    stage: &mut tempfile::TempDir,
+    result: Result<()>,
+) -> Result<()> {
+    if result
+        .as_ref()
+        .is_err_and(|error| error.downcast_ref::<PendingRecovery>().is_some())
+    {
+        stage.disable_cleanup(true);
+    }
+    result
+}
+
 pub(crate) fn absolute(path: &Path) -> Result<PathBuf> {
     let raw = std::path::absolute(path)?;
     let mut normalized = PathBuf::new();

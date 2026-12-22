@@ -96,3 +96,44 @@ fn source_closure_many_fragments_stay_bounded() -> Result<()> {
     assert!(String::from_utf8_lossy(&large.stderr).contains("source-closure JSON exceeds"));
     Ok(())
 }
+
+#[test]
+fn manual_commands_show_help_without_executing_inputs() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let exe = env!("CARGO_BIN_EXE_revayat-scientific");
+    for command in [
+        "doctor",
+        "render-html",
+        "tex-container",
+        "validate",
+        "ledger",
+        "source-closure",
+        "run-check",
+    ] {
+        for flag in ["-h", "--help"] {
+            let output = Command::new(exe)
+                .args([command, flag])
+                .current_dir(dir.path())
+                .env("REVAYAT_LOG_DIR", dir.path())
+                .output()?;
+            assert!(
+                output.status.success(),
+                "{command} {flag}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let stdout = String::from_utf8(output.stdout)?;
+            assert!(
+                stdout.contains(&format!("Usage: revayat-scientific {command}")),
+                "{stdout}"
+            );
+        }
+    }
+    let nested = Command::new(exe)
+        .args(["run-check", "--", exe, "pdf", "--help"])
+        .current_dir(dir.path())
+        .env("REVAYAT_LOG_DIR", dir.path())
+        .output()?;
+    assert!(nested.status.success());
+    assert!(String::from_utf8(nested.stdout)?.contains("document-pdf"));
+    Ok(())
+}

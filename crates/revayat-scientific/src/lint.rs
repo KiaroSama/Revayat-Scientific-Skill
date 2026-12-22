@@ -390,15 +390,29 @@ pub fn check(
     }
     let mut ordered = src.isolates().to_vec();
     ordered.sort_by_key(|i| i.start);
+    if matches!(src, Source::Html(_)) {
+        let mut outer_end = 0;
+        ordered.retain(|i| {
+            let outermost = i.start >= outer_end;
+            outer_end = outer_end.max(i.end);
+            outermost
+        });
+    }
     let gap_re = Regex::new(r"^[\s~/()\[\]{}:.,+=<>\-–—]*$")?;
-    for pair in ordered.windows(2) {
-        let a = &pair[0];
-        let b = &pair[1];
-        if b.start > a.end {
-            let gap = text[a.end..b.start]
-                .replace("&nbsp;", " ")
-                .replace("->", "");
-            if gap_re.is_match(&gap) {
+    for (a, b) in ordered.iter().zip(ordered.iter().skip(1)) {
+        if b.start >= a.end {
+            let gap = match src {
+                Source::Tex(_) => Some(
+                    text[a.end..b.start]
+                        .replace("&nbsp;", " ")
+                        .replace("->", ""),
+                ),
+                Source::Html(s) => s
+                    .html
+                    .isolate_gap(a.end, b.start)
+                    .filter(|gap| !gap.chars().any(bidi::explicit_paragraph_break)),
+            };
+            if gap.is_some_and(|gap| gap_re.is_match(&gap)) {
                 add("error","split-isolate",a.end,"two LTR isolates with only space or punctuation between them; wrap the whole cluster in one isolate".into());
             }
         }

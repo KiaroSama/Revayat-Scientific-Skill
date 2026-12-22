@@ -313,7 +313,7 @@ impl ParsedHtml {
     }
     fn start(
         &mut self,
-        tag: String,
+        mut tag: String,
         attrs: BTreeMap<String, String>,
         start: usize,
         end: usize,
@@ -321,6 +321,9 @@ impl ParsedHtml {
     ) -> Result<()> {
         if self.nodes.len() >= MAX_ELEMENTS || self.stack.len() >= MAX_DEPTH {
             bail!("HTML work budget exceeded: at most 100000 elements and 512 open ancestors");
+        }
+        if tag == "image" && self.namespace_for(&tag) == "html" {
+            tag = "img".into();
         }
         if self.namespace_for(&tag) != "html"
             && (member(FOREIGN_BREAKOUT, &tag)

@@ -253,6 +253,31 @@ fn bounded_stdin_preserves_bytes_and_obeys_the_same_deadline() -> Result<()> {
 }
 
 #[test]
+fn rejected_bounded_stdin_preserves_nonzero_exit_and_diagnostics() -> Result<()> {
+    let mut spec = CommandSpec::new(TOOL).args(["diagnostics"]);
+    spec.env
+        .insert("REVAYAT_TEST_ENV".into(), "early input rejection".into());
+    spec.timeout = Duration::from_secs(10);
+    spec.max_output = 64 * 1024;
+    let output = runtime::run_with_input(&spec, &vec![b'x'; 2 * 1024 * 1024])?;
+    assert_eq!(output.code, 7);
+    assert!(output.stdout.starts_with(b"early input rejection"));
+    assert_eq!(output.stdout.last(), Some(&255));
+    assert_eq!(output.stderr, [254]);
+    Ok(())
+}
+
+#[test]
+fn successful_incomplete_bounded_stdin_is_refused() -> Result<()> {
+    let mut spec = CommandSpec::new(TOOL).args(["--version"]);
+    spec.timeout = Duration::from_secs(10);
+    spec.max_output = 64 * 1024;
+    let error = runtime::run_with_input(&spec, &vec![b'x'; 2 * 1024 * 1024]).unwrap_err();
+    assert!(format!("{error:#}").contains("tool did not consume its bounded input"));
+    Ok(())
+}
+
+#[test]
 fn secondary_cleanup_failure_keeps_typed_primary_deadline() {
     let primary: anyhow::Result<u8> = Err(DeadlineExceeded {
         idle: false,

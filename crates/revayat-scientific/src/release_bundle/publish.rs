@@ -85,12 +85,12 @@ impl ReleaseApi for GitHubRelease {
 }
 fn release_body() -> String {
     format!(
-        r#"## Changes in 2.7
+        r#"## Changes in 2.8
 
-- Document builds check reviewed input revisions before publishing. PDF text extraction handles PDFDocEncoding and marked Unicode strings, checks page geometry, and reports which OCR pages still need recognition review. PDF merging checks links and bookmarks before copying.
-- Form filling updates the owning field, preserves choice export values and uses the display label in the visible appearance.
-- Image export preserves image and mask identities, validates raster previews and counts the manifest in the output budget. Figure crops use the renderer's pixel bounds and refuse unsupported sheared placements.
-- Installation checks recovery data, installation ownership and the exact staged payload before activation, with bounded file copying.
+- PDF forms keep their artwork when fields are refilled. OCR text stays in place even when a page changes the drawing coordinates. Image exports preserve fractional pixel aspect ratios.
+- Term matching handles combining marks and unspaced Han text. HTML checks follow inline text across formatting tags and recognize the HTML image alias. Quotation marks in ledger comments no longer hide the next record.
+- Interrupted font updates keep the files needed for recovery. If the log file stops accepting writes, the command continues logging to standard error. On Linux, a child process that rejects input can now return its own error message and exit code.
+- Use `run-check --help` to see timeout options, or `run-check -- PROGRAM --help` for the child program's help. Coverage below 85.00% can no longer display a green badge.
 
 Each Windows or Linux archive (x64 and arm64) ships one executable. Extract into a fresh directory when upgrading. The six-stage translation workflow includes separate Persian editing and rendered-page checks with Vazirmatn. Use `--compute cpu` for CPU-only processing or `--compute gpu` for eligible image operations with CPU fallback.
 

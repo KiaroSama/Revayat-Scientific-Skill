@@ -125,7 +125,7 @@ while the container runs the normal worker and process owner without LLVM.
 Only the instrumented debug hosts select this fixed location at compile time.
 The worker's environment, identity checks and all 36 case requirements remain intact.
 
-For version 2.7.0 dispatch the signed release workflow with tag `2.7` after CI
+For version 2.8.0 dispatch the signed release workflow with tag `2.8` after CI
 and the push scan pass on main. The release helper checks the latest matching
 runs and the current main SHA before signing. Each Windows package contains one executable with a
 timestamped SHA-256 Authenticode signature. The protected signing environment
@@ -237,7 +237,9 @@ admission. Rendering, model inference and whole-document processing are outside
 the measurement.
 
 The final CI reporter generates `ci.svg` and `coverage.svg` from the validated
-job results and the coverage status linked to that run. A missing or stale
-measurement cannot pass. Only the generated badge directory is deployed
+job results and the coverage status linked to that run. A missing, stale or clearly subthreshold
+measurement fails the check. A display of 85.00% can represent a raw fraction
+on either side of the threshold. The status for that run carries the decision
+made from the original counts. Only the generated badge directory is deployed
 to GitHub Pages. The deployment job has no checkout or repository write access.
 Check the embedded revision in both images against main after deployment.

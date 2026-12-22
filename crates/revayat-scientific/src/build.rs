@@ -340,7 +340,7 @@ pub fn cli_build_with(
         };
         std::path::absolute(directory.join(format!("{slug}.pdf")))?
     };
-    let private = tempfile::Builder::new()
+    let mut private = tempfile::Builder::new()
         .prefix(".revayat-build-")
         .tempdir_in(root)?;
     let record = private.path().join("build.json");
@@ -382,7 +382,10 @@ pub fn cli_build_with(
             crate::pdf::render_page(&working, page, 110, &stage)?;
             stages.push(stage);
         }
-        BuildGuard::publish_previews(&record, &stages)?;
+        crate::publication::retain_pending_stage(
+            &mut private,
+            BuildGuard::publish_previews(&record, &stages),
+        )?;
         crate::text_order::verify_source(&working, source)?;
     }
     BuildGuard::deliver(&record)?;

@@ -402,13 +402,13 @@ fn load_observed(
         let value = |tag| {
             tags.get_field(tag, exif::In::PRIMARY)
                 .and_then(|f| match &f.value {
-                    exif::Value::Rational(v) => v.first().map(|r| r.to_f64()),
+                    exif::Value::Rational(v) => v.first(),
                     _ => None,
                 })
         };
         if let (Some(x), Some(y)) = (value(exif::Tag::XResolution), value(exif::Tag::YResolution)) {
             ensure!(
-                x.is_finite() && y.is_finite() && x > 0. && y > 0.,
+                x.num > 0 && x.denom > 0 && y.num > 0 && y.denom > 0,
                 "invalid image density metadata"
             );
             let unit = tags
@@ -429,11 +429,29 @@ fn load_observed(
                 );
                 Ok(rounded as u32)
             };
-            let exif_dims = png::PixelDimensions {
-                xppu: pixels(x)?,
-                yppu: pixels(y)?,
-                unit,
+            let (xppu, yppu) = if unit == png::Unit::Unspecified {
+                // Unitless EXIF stores a pixel aspect ratio, which independent
+                // rounding of fractional resolutions would distort.
+                let a = u64::from(x.num) * u64::from(y.denom);
+                let b = u64::from(y.num) * u64::from(x.denom);
+                let denominator = u64::from(x.denom) * u64::from(y.denom);
+                let divisor = if a.is_multiple_of(denominator) && b.is_multiple_of(denominator) {
+                    denominator
+                } else {
+                    let (mut a, mut b) = (a, b);
+                    while b != 0 {
+                        (a, b) = (b, a % b);
+                    }
+                    a
+                };
+                (
+                    u32::try_from(a / divisor).context("EXIF aspect ratio outside PNG range")?,
+                    u32::try_from(b / divisor).context("EXIF aspect ratio outside PNG range")?,
+                )
+            } else {
+                (pixels(x.to_f64())?, pixels(y.to_f64())?)
             };
+            let exif_dims = png::PixelDimensions { xppu, yppu, unit };
             if let Some(d) = density {
                 let same_ratio = u64::from(d.xppu) * u64::from(exif_dims.yppu)
                     == u64::from(d.yppu) * u64::from(exif_dims.xppu);

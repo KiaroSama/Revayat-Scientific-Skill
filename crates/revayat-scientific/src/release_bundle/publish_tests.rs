@@ -569,11 +569,13 @@ fn fresh_draft_explains_verification_and_includes_all_signature_pairs() -> Resul
 fn release_body_describes_current_changes_and_verification() {
     let body = release_body();
     for expected in [
-        "Changes in 2.7",
-        "PDFDocEncoding",
-        "Form filling",
-        "Image export",
-        "Installation checks recovery data",
+        "Changes in 2.8",
+        "PDF forms",
+        "OCR text",
+        "Term matching",
+        "Interrupted font updates",
+        "run-check --help",
+        "Coverage below 85.00%",
         "one executable",
         FINGERPRINT,
         "gpg --verify SHA256SUMS.asc SHA256SUMS",

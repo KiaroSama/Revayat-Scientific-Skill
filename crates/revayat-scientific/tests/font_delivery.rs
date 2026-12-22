@@ -224,6 +224,102 @@ fn test_cache_delivery_includes_license_provenance_and_survives_failure() {
     assert!(fonts::fetch_with_cache(&d, "999.999", true, &cache).is_err());
     assert_eq!(fs::read(d.join("Vazirmatn-Regular.ttf")).unwrap(), previous);
 }
+
+#[test]
+fn font_cache_distinguishes_optional_failure_from_interrupted_recovery() -> anyhow::Result<()> {
+    use revayat_scientific::publication::{Boundary, Cancellation, RecoveryFailures};
+
+    for (boundary, cancellation, recovery) in [
+        (Boundary::BeforeCommit, None, false),
+        (Boundary::BeforeCommit, Some(Cancellation::Requested), false),
+        (Boundary::BeforeCleanup, None, true),
+    ] {
+        let fixture = tempfile::tempdir()?;
+        let dest = fixture.path().join("delivery");
+        let cache = fixture.path().join("cache/33.003");
+        bundle(&cache);
+        let original_cache = files(&cache);
+        let mut reached = false;
+        let result = fonts::fetch_with_cache_observed(&dest, "33.003", true, &cache, |b, _| {
+            if b == fonts::Boundary::Cache(boundary) && !reached {
+                reached = true;
+                return Err(match cancellation {
+                    Some(reason) => reason.into(),
+                    None => anyhow::anyhow!("controlled cache failure"),
+                });
+            }
+            Ok(())
+        });
+        assert!(reached);
+        fonts::validate_bundle(&dest, "33.003", true)?;
+        if recovery {
+            let error = result.unwrap_err();
+            assert!(error.downcast_ref::<RecoveryFailures>().is_some());
+            assert!(error.to_string().contains("recovery"));
+            assert!(
+                fs::read_dir(&cache)?
+                    .any(|entry| { entry.unwrap().path().join("recovery.json").is_file() })
+            );
+        } else {
+            assert_eq!(files(&cache), original_cache);
+            if let Some(reason) = cancellation {
+                assert_eq!(
+                    result.unwrap_err().downcast_ref::<Cancellation>(),
+                    Some(&reason)
+                );
+            } else {
+                result?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn interrupted_font_delivery_preserves_uncommitted_recovery_stages() -> anyhow::Result<()> {
+    use revayat_scientific::publication::{Boundary, Cancellation};
+
+    let fixture = tempfile::tempdir()?;
+    let dest = fixture.path().join("delivery");
+    let cache = fixture.path().join("cache/33.003");
+    bundle(&dest);
+    let mut commits = 0;
+    let error = fonts::fetch_with_cache_observed(&dest, "33.003", true, &cache, |b, _| {
+        if b == fonts::Boundary::Delivery(Boundary::BeforeCommit) {
+            commits += 1;
+            if commits == 2 {
+                anyhow::bail!("controlled second commit failure");
+            }
+        }
+        if b == fonts::Boundary::Delivery(Boundary::BeforeRollback) {
+            return Err(Cancellation::Signal.into());
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(commits, 2);
+    assert_eq!(
+        error.downcast_ref::<Cancellation>(),
+        Some(&Cancellation::Signal)
+    );
+    let mut uncommitted = None;
+    for entry in fs::read_dir(&dest)? {
+        let journal = entry?.path().join("recovery.json");
+        if journal.is_file() {
+            let record: serde_json::Value = serde_json::from_slice(&fs::read(journal)?)?;
+            let stage = Path::new(record["stage"].as_str().unwrap());
+            if stage.file_name().unwrap() == "Vazirmatn-Bold.ttf" {
+                uncommitted = Some(stage.to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        fs::read(uncommitted.expect("retained bold-font recovery stage"))?,
+        pdf_font::BOLD
+    );
+    Ok(())
+}
+
 #[test]
 fn test_nonobject_provenance_recovers_valid_offline_bundle() {
     let t = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();

@@ -608,6 +608,58 @@ fn unitless_exif_never_becomes_dpi() {
 }
 
 #[test]
+fn unitless_fractional_exif_preserves_pixel_aspect_ratio() {
+    for (x, y, representable) in [
+        ([3u32, 2], [1u32, 1], true),
+        ([u32::MAX, 1], [u32::MAX - 2, u32::MAX - 1], false),
+    ] {
+        let f = F::new();
+        let mut data = b"II\x2a\0\x08\0\0\0\x04\0".to_vec();
+        for (tag, ty, value) in [
+            (274u16, 3u16, 6u32),
+            (282, 5, 62),
+            (283, 5, 70),
+            (296, 3, 1),
+        ] {
+            data.extend(tag.to_le_bytes());
+            data.extend(ty.to_le_bytes());
+            data.extend(1u32.to_le_bytes());
+            data.extend(value.to_le_bytes());
+        }
+        for v in [0, x[0], x[1], y[0], y[1]] {
+            data.extend(v.to_le_bytes());
+        }
+        let mut info = png::Info::with_size(8, 4);
+        info.color_type = png::ColorType::Rgba;
+        info.exif_metadata = Some(data.into());
+        png::Encoder::with_info(fs::File::create(&f.image).unwrap(), info)
+            .unwrap()
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255; 128])
+            .unwrap();
+        let source = fs::read(&f.image).unwrap();
+        let result = images::prepare(std::slice::from_ref(&f.image), false);
+        let backup = f.image.with_extension("png.orig");
+        if !representable {
+            assert!(result.is_err());
+            assert_eq!(fs::read(&f.image).unwrap(), source);
+            assert!(!backup.exists());
+            continue;
+        }
+        assert_eq!(result.unwrap(), 1);
+        let reader = png::Decoder::new(std::io::Cursor::new(fs::read(&f.image).unwrap()))
+            .read_info()
+            .unwrap();
+        let dims = reader.info().pixel_dims.unwrap();
+        assert_eq!(dims.unit, png::Unit::Unspecified);
+        assert_eq!(3 * dims.xppu, 2 * dims.yppu);
+        assert_eq!((reader.info().width, reader.info().height), (4, 8));
+        assert_eq!(fs::read(backup).unwrap(), source);
+    }
+}
+
+#[test]
 fn preparation_bounds_live_rasters() {
     for count in [2, 12] {
         let t = tempfile::tempdir().unwrap();

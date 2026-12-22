@@ -56,23 +56,39 @@ pub fn ledger_records(text: &str, required: &[&str]) -> Result<Vec<Record>> {
         .filter(|(_, byte)| *byte == b'\n')
         .map(|(offset, _)| offset)
         .collect();
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(b'\t')
-        .has_headers(false)
-        .flexible(true)
-        .from_reader(text.as_bytes());
+    let mut builder = csv::ReaderBuilder::new();
+    builder.delimiter(b'\t').has_headers(false).flexible(true);
+    let mut reader_base = 0;
+    let mut reader = builder.from_reader(text.as_bytes());
     let mut header: Option<Vec<String>> = None;
     let mut records = Vec::new();
     let mut values = csv::StringRecord::new();
     loop {
-        let start = reader.position().byte() as usize;
+        let mut start = reader_base + reader.position().byte() as usize;
+        let mut next = start;
+        loop {
+            let candidate = text[next..].trim_start_matches(['\r', '\n']);
+            if !candidate.trim_start_matches(' ').starts_with('#') {
+                break;
+            }
+            next = text.len() - candidate.len()
+                + candidate
+                    .find(['\r', '\n'])
+                    .map_or(candidate.len(), |n| n + 1);
+        }
+        if next != start {
+            // A raw comment cannot start a quoted TSV cell and consume a later record.
+            reader_base = next;
+            reader = builder.from_reader(&text.as_bytes()[reader_base..]);
+            start = reader_base;
+        }
         if !reader
             .read_record(&mut values)
             .context("invalid TSV record")?
         {
             break;
         }
-        let end = reader.position().byte() as usize;
+        let end = reader_base + reader.position().byte() as usize;
         let raw = &text[start..end];
         // The CSV reader skips empty physical records internally. Its record
         // position may precede those records; count original LF boundaries,

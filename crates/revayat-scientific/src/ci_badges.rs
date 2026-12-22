@@ -15,18 +15,20 @@ fn measured<'a>(statuses: &'a [Value], id: &ReportingIdentity<'_>) -> Option<(&'
     let value = row["description"].as_str()?;
     let number = value.strip_suffix('%')?;
     let (integer, fraction) = number.split_once('.')?;
+    let percentage = number.parse::<f64>().ok()?;
     if !(1..=3).contains(&integer.len())
         || fraction.len() != 2
         || !integer
             .bytes()
             .chain(fraction.bytes())
             .all(|b| b.is_ascii_digit())
-        || number.parse::<f64>().ok()? > 100.0
+        || percentage > 100.0
     {
         return None;
     }
     match row["state"].as_str()? {
-        "success" => Some((value, true)),
+        // A passing raw fraction can round to 85.00%, but never below it.
+        "success" => Some((value, percentage >= 85.0)),
         "failure" => Some((value, false)),
         _ => None,
     }
@@ -116,6 +118,26 @@ mod tests {
         );
         current["description"] = json!("85%");
         assert_eq!(measured(&[current], &id), None);
+        Ok(())
+    }
+    #[test]
+    fn contradictory_coverage_success_never_turns_green() -> Result<()> {
+        let id = ReportingIdentity {
+            repository: "a/b",
+            sha: "1234",
+            run_id: 17,
+            attempt: 1,
+        };
+        for value in ["0.00%", "84.99%"] {
+            let row = json!({"target_url":"https://github.com/a/b/actions/runs/17/attempts/1",
+                "context":"coverage","description":value,"state":"success"});
+            let root = tempfile::tempdir()?;
+            let out = root.path().join("site");
+            assert!(write(&out, &id, "success", &[row]).is_err());
+            assert!(fs::read_to_string(out.join("ci.svg"))?.contains("CI: failing"));
+            let svg = fs::read_to_string(out.join("coverage.svg"))?;
+            assert!(svg.contains(value) && svg.contains("#bc3139"));
+        }
         Ok(())
     }
     #[test]

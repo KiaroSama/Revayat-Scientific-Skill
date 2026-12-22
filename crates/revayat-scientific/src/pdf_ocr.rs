@@ -376,5 +376,11 @@ pub fn graft_text_layer(doc: &mut Document, index: usize, mut layer: Document) -
         ],
     };
     doc.add_to_page_content(id, content)?;
+    // A page can leave its graphics state changed across content streams.
+    // The invisible layer requires initial page coordinates.
+    doc.get_dictionary_mut(id)?
+        .get_mut(b"Contents")?
+        .as_array_mut()?
+        .rotate_right(1);
     Ok(())
 }

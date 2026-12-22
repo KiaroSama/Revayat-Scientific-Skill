@@ -454,3 +454,122 @@ fn refill_rejects_named_appearance_properties_without_replacing_delivery() {
         assert_eq!(fs::read(&x.source).unwrap(), before);
     }
 }
+
+#[test]
+fn refill_preserves_transformed_appearance_artwork() {
+    let x = Fixture::new();
+    let mut doc = document(1);
+    let id = textfield(&mut doc, "note");
+    let normal = doc.add_object(lopdf::Stream::new(
+        dictionary! {
+            "Type"=>"XObject", "Subtype"=>"Form",
+            "BBox"=>vec![10.into(), 20.into(), 35.into(), 240.into()],
+            "Matrix"=>vec![0.into(), 1.into(), (-1).into(), 0.into(), 240.into(), (-10).into()]
+        },
+        b"10 20 25 220 re S".to_vec(),
+    ));
+    doc.get_dictionary_mut(id)
+        .unwrap()
+        .set("AP", dictionary! {"N"=>normal});
+    x.save(doc.clone());
+    let original = fs::read(&x.source).unwrap();
+    let second = x.temp.path().join("second.pdf");
+    for (input, output, value) in [
+        (&x.source, &x.output, "first"),
+        (&x.output, &second, "second"),
+    ] {
+        p::fill_pdf(input, output, &fields(json!({"note":value})), &[]).unwrap();
+        let saved = p::open_pdf(output, false).unwrap();
+        assert_eq!(values(&saved, id), [value]);
+        let widget = saved.get_dictionary(id).unwrap();
+        let ap = n::resolved(&saved, widget.get(b"AP").unwrap())
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        let stream = n::resolved(&saved, ap.get(b"N").unwrap())
+            .unwrap()
+            .as_stream()
+            .unwrap();
+        assert_eq!(
+            p::rectangle(stream.dict.get(b"BBox").unwrap()).unwrap(),
+            [0., 0., 220., 25.]
+        );
+        let ops = Content::decode(&c::decoded(stream).unwrap())
+            .unwrap()
+            .operations;
+        let transform = ops
+            .iter()
+            .filter(|op| op.operator == "cm")
+            .collect::<Vec<_>>();
+        assert_eq!(transform.len(), 1);
+        assert_eq!(
+            transform[0]
+                .operands
+                .iter()
+                .map(|n| n.as_float().unwrap())
+                .collect::<Vec<_>>(),
+            [0., 1., -1., 0., 240., -10.]
+        );
+        assert_eq!(ops.iter().filter(|op| op.operator == "S").count(), 1);
+        assert_eq!(ops.iter().filter(|op| op.operator == "W").count(), 2);
+        assert_eq!(ops.iter().filter(|op| op.operator == "q").count(), 2);
+        assert_eq!(ops.iter().filter(|op| op.operator == "Q").count(), 2);
+    }
+    assert_eq!(fs::read(&x.source).unwrap(), original);
+
+    let prior = fs::read(&second).unwrap();
+    let Object::Stream(stream) = doc.get_object_mut(normal).unwrap() else {
+        panic!("normal appearance is not a stream");
+    };
+    stream.dict.set("Matrix", vec![Object::Integer(0); 6]);
+    x.save(doc);
+    let degenerate = fs::read(&x.source).unwrap();
+    assert!(p::fill_pdf(&x.source, &second, &fields(json!({"note":"blocked"})), &[]).is_err());
+    assert_eq!(fs::read(&x.source).unwrap(), degenerate);
+    assert_eq!(fs::read(&second).unwrap(), prior);
+}
+
+#[test]
+fn refill_refuses_unrepresentable_artwork_geometry() {
+    let mut accepted = Vec::new();
+    for (bbox, matrix) in [
+        ([0., 0., 25., 220.], [1e38, 1e38, 1e-38, 2e-38, 0., 0.]),
+        ([-3e38, 0., 3e38, 1.], [1., 0., 0., 1., 0., 0.]),
+    ] {
+        let x = Fixture::new();
+        let mut doc = document(1);
+        let id = textfield(&mut doc, "note");
+        let normal = doc.add_object(lopdf::Stream::new(
+            dictionary! {
+                "Type"=>"XObject", "Subtype"=>"Form",
+                "BBox"=>bbox.map(Object::Real).to_vec(),
+                "Matrix"=>matrix.map(Object::Real).to_vec()
+            },
+            b"0 0 1 1 re S".to_vec(),
+        ));
+        doc.get_dictionary_mut(id)
+            .unwrap()
+            .set("AP", dictionary! {"N"=>normal});
+        x.save(doc);
+        p::open_pdf(&x.source, false).unwrap();
+        let original = fs::read(&x.source).unwrap();
+        x.previous();
+        if p::fill_pdf(
+            &x.source,
+            &x.output,
+            &fields(json!({"note":"blocked"})),
+            &[],
+        )
+        .is_ok()
+        {
+            accepted.push((bbox, matrix));
+        } else {
+            x.preserved();
+        }
+        assert_eq!(fs::read(&x.source).unwrap(), original);
+    }
+    assert!(
+        accepted.is_empty(),
+        "unrepresentable geometry accepted: {accepted:?}"
+    );
+}

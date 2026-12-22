@@ -57,7 +57,7 @@ impl Balance<'_> {
     }
 }
 
-fn explicit_paragraph_break(c: char) -> bool {
+pub(super) fn explicit_paragraph_break(c: char) -> bool {
     // U+2028 is a line separator, not a bidi paragraph separator. Source CR/LF
     // handling belongs to the document language's whitespace processing.
     matches!(c, '\u{1c}' | '\u{1d}' | '\u{1e}' | '\u{85}' | '\u{2029}')

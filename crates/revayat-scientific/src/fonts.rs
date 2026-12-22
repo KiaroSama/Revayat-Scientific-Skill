@@ -337,7 +337,7 @@ fn fetch_observed(
         return Ok(());
     }
     fs::create_dir_all(destination)?;
-    let stage = tempfile::Builder::new()
+    let mut stage = tempfile::Builder::new()
         .prefix(".revayat-fonts-")
         .tempdir_in(destination)?;
     let mut kind = None;
@@ -414,16 +414,17 @@ fn fetch_observed(
         .chain([LICENSE, PROVENANCE])
         .map(|name| (stage.path().join(name), destination.join(name)))
         .collect();
-    publication::publish_observed(&entries, &[], Some(MAX_FONT), |b, p| {
+    let delivery = publication::publish_observed(&entries, &[], Some(MAX_FONT), |b, p| {
         observe(Boundary::Delivery(b), p)
-    })?;
+    });
+    publication::retain_pending_stage(&mut stage, delivery)?;
     // Cache population is a separate complete validated batch. Existing good
     // cache bytes survive any failure preparing a new delivery.
     if let Some(cache) = cache.filter(|cache| *cache != destination) {
         let cache_result: Result<()> = (|| {
             plain_path(cache)?;
             fs::create_dir_all(cache)?;
-            let cache_stage = tempfile::Builder::new()
+            let mut cache_stage = tempfile::Builder::new()
                 .prefix(".revayat-font-cache-")
                 .tempdir_in(cache)?;
             let mut cache_entries = Vec::new();
@@ -437,12 +438,22 @@ fn fetch_observed(
             }
             validate_bundle(cache_stage.path(), version, true)?;
             let protected = entries.iter().map(|(_, p)| p.clone()).collect::<Vec<_>>();
-            publication::publish_observed(&cache_entries, &protected, Some(MAX_FONT), |b, p| {
-                observe(Boundary::Cache(b), p)
-            })?;
-            Ok(())
+            let result = publication::publish_observed(
+                &cache_entries,
+                &protected,
+                Some(MAX_FONT),
+                |b, p| observe(Boundary::Cache(b), p),
+            );
+            publication::retain_pending_stage(&mut cache_stage, result)
         })();
-        if cache_result.is_err() {
+        if let Err(error) = cache_result {
+            if publication::cancelled(&error)
+                || error
+                    .downcast_ref::<publication::PendingRecovery>()
+                    .is_some()
+            {
+                return Err(error);
+            }
             eprintln!("font-fetch: optional validated cache write failed");
         }
     }

@@ -1,4 +1,86 @@
 #[test]
+fn split_isolates_respect_explicit_html_paragraph_breaks() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("document.html");
+    for (gap, expected) in [
+        ("<em>&#x2029;</em>", 0),
+        ("\u{2029}", 0),
+        ("\u{85}", 0),
+        ("\u{1c}", 0),
+        ("\u{1d}", 0),
+        ("\u{1e}", 0),
+        ("<em>/</em>", 1),
+        ("\u{2028}", 1),
+        ("<em>&#x2028;</em>", 1),
+        ("\n", 1),
+    ] {
+        fs::write(
+            &path,
+            format!("<html lang=fa dir=rtl><span dir=ltr>OP_IF</span>{gap}<span dir=ltr>OP_NOTIF</span></html>"),
+        )
+        .unwrap();
+        let findings =
+            lint::check(&Source::load(&path).unwrap(), &[], None, "system-docs").unwrap();
+        let count = findings
+            .iter()
+            .filter(|f| f.check == "split-isolate")
+            .count();
+        assert_eq!(count, expected, "{gap:?}");
+    }
+}
+
+#[test]
+fn split_isolates_respect_visible_inline_image_barriers() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("document.html");
+    for (gap, expected) in [
+        ("<img src='figure.png' dir=ltr>", 0),
+        ("<image src='figure.png' dir=ltr>", 0),
+        ("<img src='figure.png' dir=ltr hidden>", 1),
+        ("<span hidden><image src='figure.png' dir=ltr></span>", 1),
+        ("<em>/</em>", 1),
+    ] {
+        fs::write(
+            &path,
+            format!("<html lang=fa dir=rtl><span dir=ltr>OP_IF</span>{gap}<span dir=ltr>OP_NOTIF</span></html>"),
+        )
+        .unwrap();
+        let findings =
+            lint::check(&Source::load(&path).unwrap(), &[], None, "system-docs").unwrap();
+        let count = findings
+            .iter()
+            .filter(|f| f.check == "split-isolate")
+            .count();
+        assert_eq!(count, expected, "{gap}");
+    }
+}
+
+#[test]
+fn term_brief_matches_supplementary_han_in_unspaced_text() {
+    let rows = terms::approved_rows("source\toutput\n𠮷\tنام\n").unwrap();
+    let hits = terms::candidate_brief("𠮷野家\n𠮷", rows).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        hits[0].locations,
+        [
+            terms::TermLocation { line: 1, column: 1 },
+            terms::TermLocation { line: 2, column: 1 },
+        ]
+    );
+}
+
+#[test]
+fn term_brief_respects_combining_marks_as_part_of_words() {
+    let rows = terms::approved_rows("source\toutput\ncafe\tکافه\n").unwrap();
+    let hits = terms::candidate_brief("cafe\u{301}\ncafe\n\u{301}cafe", rows).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(
+        hits[0].locations,
+        [terms::TermLocation { line: 2, column: 1 }]
+    );
+}
+
+#[test]
 fn persian_emphasis_does_not_trigger_english_suffix() {
     let d = tempfile::tempdir().unwrap();
     for (ext, body, count) in [

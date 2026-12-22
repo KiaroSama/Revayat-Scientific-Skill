@@ -166,6 +166,7 @@ pub fn run_interactive(
                         }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
+                    Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => stdin = None,
                     Err(error) => return Err(error.into()),
                 }
                 if written == bytes.len() {
@@ -203,8 +204,13 @@ pub fn run_interactive(
                     }
                 }
             }
-            if observed_status.is_some() && ended == [true, true] {
-                ensure!(stdin.is_none(), "tool did not consume its bounded input");
+            if let Some(status) = observed_status
+                && ended == [true, true]
+            {
+                ensure!(
+                    status != 0 || written == input.unwrap_or_default().len(),
+                    "tool did not consume its bounded input"
+                );
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(5));

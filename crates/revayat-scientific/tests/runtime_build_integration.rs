@@ -323,6 +323,54 @@ fn test_failed_or_invalid_renderer_cannot_replace_delivery() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn pending_pdf_delivery_recovery_retains_the_uncommitted_stage() -> Result<()> {
+    use revayat_scientific::{identity::file_identity, publication::RecoveryFailures};
+
+    let f = Fixture::new()?;
+    let working = f.source.with_extension("pdf");
+    runtime_support::pdf(&working)?;
+    let record = f.root.join("build.json");
+    build::BuildGuard::create(
+        &record,
+        std::slice::from_ref(&f.source),
+        &[working.clone(), f.output.clone()],
+    )?;
+    build::BuildGuard::seal(&record, &working, &build::file_hash(&working)?)?;
+    let mut changed = false;
+    let error = build::BuildGuard::deliver_with_identity(
+        &record,
+        build::MAX_FILE_BYTES,
+        |_, _, _| Ok(()),
+        |path, limit| {
+            let identity = file_identity(path, limit)?;
+            if path == f.output && !changed {
+                changed = true;
+                fs::write(path, b"concurrent approved revision")?;
+            }
+            Ok(identity)
+        },
+    )
+    .unwrap_err();
+    assert!(changed);
+    assert!(error.downcast_ref::<RecoveryFailures>().is_some());
+    assert_eq!(fs::read(&f.output)?, b"concurrent approved revision");
+    let mut retained = None;
+    for entry in fs::read_dir(f.output.parent().unwrap())? {
+        let journal = entry?.path().join("recovery.json");
+        if journal.is_file() {
+            let value: serde_json::Value = serde_json::from_slice(&fs::read(journal)?)?;
+            retained = Some(std::path::PathBuf::from(value["stage"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(
+        fs::read(retained.expect("retained PDF delivery stage"))?,
+        fs::read(&working)?
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires sandboxed Chromium"]
 fn test_real_chromium_resource_denial_preserves_previous_delivery() -> Result<()> {

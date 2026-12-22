@@ -157,6 +157,37 @@ fn test_oversized_and_malformed_csv_fail_before_any_bans() {
 }
 
 #[test]
+fn comments_cannot_open_quoted_fields_or_absorb_following_records() {
+    for newline in ["\n", "\r\n"] {
+        let rows = [
+            HEADER,
+            "# note\t\"unfinished comment",
+            "node\tNode\t1\t1\tگره",
+            "  # note\t\"unfinished comment",
+            "other\tOther\t1\t1\tمنبع",
+        ];
+        let data = rows.join(newline);
+        assert_eq!(
+            terms_pairs(&data).unwrap(),
+            [pair("node", "گره"), pair("other", "منبع")]
+        );
+        assert_eq!(
+            brief(&data)
+                .unwrap()
+                .iter()
+                .map(|r| r.ledger_line)
+                .collect::<Vec<_>>(),
+            [3, 5]
+        );
+        assert!(
+            brief(&format!(
+                "{data}{newline}  # note\t\"unfinished comment{newline}invalid"
+            ))
+            .is_err()
+        );
+    }
+}
+#[test]
 fn ledger_accepts_comment_after_blank_record() {
     for lf in ["\n", "\r\n"] {
         let rows = [

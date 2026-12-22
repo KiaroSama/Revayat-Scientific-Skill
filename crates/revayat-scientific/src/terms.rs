@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::LazyLock,
 };
 use unicode_casefold::UnicodeCaseFold;
 const HOUSE: &str = include_str!("../../../skills/revayat-scientific/references/term-pairs.tsv");
@@ -140,11 +141,16 @@ pub fn approved_rows(text: &str) -> Result<Vec<BriefTerm>> {
     Ok(rows)
 }
 fn cjk(s: &str) -> bool {
-    s.chars()
-        .any(|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{3400}'..='\u{9fff}').contains(&c))
+    static CJK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"[\u{3040}-\u{30ff}\u{3400}-\u{9fff}\p{Han}\p{Hiragana}\p{Katakana}]")
+            .expect("valid CJK character class")
+    });
+    CJK.is_match(s)
 }
 fn word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    static WORD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\w").expect("valid word character class"));
+    c.is_alphanumeric() || WORD.is_match(c.encode_utf8(&mut [0; 4]))
 }
 pub fn candidate_brief(source: &str, rows: Vec<BriefTerm>) -> Result<Vec<BriefTerm>> {
     let mut results = Vec::new();
@@ -153,8 +159,9 @@ pub fn candidate_brief(source: &str, rows: Vec<BriefTerm>) -> Result<Vec<BriefTe
         .collect();
     for mut row in rows {
         let re = Regex::new(&format!("(?i){}", regex::escape(&row.source)))?;
+        let require_boundary = !cjk(&row.source);
         for m in re.find_iter(source) {
-            if !cjk(&row.source)
+            if require_boundary
                 && (source[..m.start()].chars().next_back().is_some_and(word)
                     || source[m.end()..].chars().next().is_some_and(word))
             {

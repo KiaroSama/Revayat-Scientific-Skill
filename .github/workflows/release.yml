@@ -5,7 +5,7 @@ on:
       tag:
         description: Release tag
         required: true
-        default: '2.7'
+        default: '2.8'
         type: string
 permissions:
   contents: read

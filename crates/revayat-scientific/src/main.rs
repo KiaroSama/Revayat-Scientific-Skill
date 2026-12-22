@@ -166,6 +166,25 @@ fn run(cli: Cli) -> Result<i32> {
 }
 
 fn run_owned(cli: &Cli) -> Result<i32> {
+    // Only intercept standalone help. A child of run-check can have its own flags.
+    if matches!(cli.arguments.as_slice(), [arg] if arg == "-h" || arg == "--help") {
+        let usage = match cli.command.as_str() {
+            "doctor" | "validate" => Some(""),
+            "source-closure" | "ledger" => Some(" SOURCE"),
+            "render-html" => Some(
+                " SOURCE OUTPUT [--engine auto|chromium|weasyprint] [--browser EXECUTABLE] [--build-guard PATH]",
+            ),
+            "tex-container" => Some(" SOURCE OUTPUT | --probe"),
+            "run-check" => {
+                Some(" [--timeout SECONDS] [--idle-timeout SECONDS] [--] COMMAND [ARGS]...")
+            }
+            _ => None,
+        };
+        if let Some(usage) = usage {
+            println!("Usage: revayat-scientific {}{usage}", cli.command);
+            return Ok(0);
+        }
+    }
     // Dispatch before the ordinary worker boundary; GPG receives key bytes only through stdin.
     if cli.command == "release-bundle" {
         return dispatch(cli);

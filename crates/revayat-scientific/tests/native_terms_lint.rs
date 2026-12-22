@@ -352,6 +352,62 @@ fn test_fetch_allows_job_assets_and_denies_outside_network_and_attachments() {
     );
 }
 #[test]
+fn split_isolates_follow_visible_inline_gaps() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("document.html");
+    for (body, expected) in [
+        (
+            "<span dir=ltr>OP_IF</span>/<span dir=ltr>OP_NOTIF</span>",
+            1,
+        ),
+        ("<span dir=ltr>OP_IF</span><span dir=ltr>OP_NOTIF</span>", 1),
+        (
+            "<strong><span dir=ltr>1.0.1</span></strong> (<span dir=ltr>2026-08-09</span>)",
+            1,
+        ),
+        (
+            "<span dir=ltr>OP_IF</span> <em>/</em> <span dir=ltr>OP_NOTIF</span>",
+            1,
+        ),
+        (
+            "<span dir=ltr>OP_IF</span> <em>و</em> <span dir=ltr>OP_NOTIF</span>",
+            0,
+        ),
+        (
+            "<p><span dir=ltr>OP_IF</span></p><p><span dir=ltr>OP_NOTIF</span></p>",
+            0,
+        ),
+        ("<span dir=ltr>OP_IF/OP_NOTIF</span>", 0),
+    ] {
+        fs::write(
+            &path,
+            format!("<html lang=fa dir=rtl><body>{body}</body></html>"),
+        )
+        .unwrap();
+        let findings =
+            lint::check(&Source::load(&path).unwrap(), &[], None, "system-docs").unwrap();
+        let count = findings
+            .iter()
+            .filter(|f| f.check == "split-isolate")
+            .count();
+        assert_eq!(count, expected, "{body}");
+    }
+    let path = directory.path().join("document.tex");
+    fs::write(
+        &path,
+        "\\begin{document}\n\\en{OP_IF}\\en{OP_NOTIF}\n\\end{document}",
+    )
+    .unwrap();
+    let findings = lint::check(&Source::load(&path).unwrap(), &[], None, "system-docs").unwrap();
+    assert_eq!(
+        findings
+            .iter()
+            .filter(|f| f.check == "split-isolate")
+            .count(),
+        1
+    );
+}
+#[test]
 fn test_head_before_ltr_isolate_keeps_half_translation_check() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("source.html");

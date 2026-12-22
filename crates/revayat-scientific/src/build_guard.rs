@@ -293,7 +293,7 @@ impl BuildGuard {
             "working PDF has not been sealed by renderer"
         );
         fs::create_dir_all(target.parent().context("delivery parent missing")?)?;
-        let directory = tempfile::Builder::new()
+        let mut directory = tempfile::Builder::new()
             .prefix(".revayat-delivery-")
             .tempdir_in(target.parent().unwrap())?;
         let stage = directory.path().join("document.pdf");
@@ -324,7 +324,7 @@ impl BuildGuard {
             inspect(&stage, Some(max_bytes))?.sha256 == digest,
             "delivery staging changed before publication"
         );
-        crate::publication::publish_with_identity(
+        let publication = crate::publication::publish_with_identity(
             &[(stage, target.clone())],
             &guard.protected(path),
             Some(max_bytes),
@@ -336,7 +336,8 @@ impl BuildGuard {
                 Ok(())
             },
             &mut inspect,
-        )?;
+        );
+        crate::publication::retain_pending_stage(&mut directory, publication)?;
         ensure!(
             inspect(target, Some(max_bytes))?.sha256 == digest,
             "published PDF differs from sealed renderer output"
