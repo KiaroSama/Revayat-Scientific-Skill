@@ -154,8 +154,14 @@ fn word(c: char) -> bool {
 }
 pub fn candidate_brief(source: &str, rows: Vec<BriefTerm>) -> Result<Vec<BriefTerm>> {
     let mut results = Vec::new();
+    // Match source-query physical lines: CRLF is one break, and lone CR or LF
+    // also starts a new line. Retain byte offsets as usize for the public API.
+    let bytes = source.as_bytes();
     let starts: Vec<usize> = std::iter::once(0)
-        .chain(source.match_indices('\n').map(|(i, _)| i + 1))
+        .chain(bytes.iter().enumerate().filter_map(|(i, &byte)| {
+            (byte == b'\n' || (byte == b'\r' && bytes.get(i + 1) != Some(&b'\n')))
+                .then_some(i + 1)
+        }))
         .collect();
     for mut row in rows {
         let re = Regex::new(&format!("(?i){}", regex::escape(&row.source)))?;
