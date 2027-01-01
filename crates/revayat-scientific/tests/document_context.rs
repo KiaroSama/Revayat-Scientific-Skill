@@ -59,6 +59,67 @@ fn test_selection_honors_explicit_engine_and_actual_source() {
         );
     }
     assert!(select_source_with_available(&html, Some("unknown"), &all).is_err());
+    // The shipped live-folio marker is a renderer capability requirement,
+    // including on a selected sibling HTML. Manual and unrelated links retain
+    // normal Chromium preference.
+    let toc = r##"<html><body><nav class="toc other"><ol><li><a class="toc-leaf selected" href="#ch">Chapter</a></li></ol></nav><section id="ch"><h2>Chapter</h2></section></body></html>"##;
+    fs::write(&html, toc).unwrap();
+    for requested in [None, Some("auto")] {
+        assert_eq!(
+            select_source_with_available(&html, requested, &all).unwrap(),
+            (html.clone(), "weasyprint".into())
+        );
+        assert!(
+            select_source_with_available(&html, requested, &chromium)
+                .unwrap_err()
+                .to_string()
+                .contains("table-of-contents page numbers require WeasyPrint")
+        );
+    }
+    let html_engines = BTreeSet::from(["chromium".into(), "weasyprint".into()]);
+    assert_eq!(
+        select_source_with_available(&tex, None, &html_engines).unwrap(),
+        (html.clone(), "weasyprint".into())
+    );
+    assert_eq!(
+        select_source_with_available(&tex, None, &all).unwrap(),
+        (tex.clone(), "tex".into())
+    );
+    assert!(
+        select_source_with_available(&html, Some("chromium"), &all)
+            .unwrap_err()
+            .to_string()
+            .contains("table-of-contents page numbers require WeasyPrint")
+    );
+    assert_eq!(
+        select_source_with_available(&html, Some("weasyprint"), &all).unwrap(),
+        (html.clone(), "weasyprint".into())
+    );
+    // Bypass selection to exercise the production renderer's independent
+    // admission guard; no browser should be started or published output lost.
+    let output = root.join("delivery.pdf");
+    fs::write(&output, b"previous delivery").unwrap();
+    assert!(
+        revayat_scientific::render::render_html(&html, &output, &root.join("missing-browser"), None)
+            .unwrap_err()
+            .to_string()
+            .contains("table-of-contents page numbers require WeasyPrint")
+    );
+    assert_eq!(fs::read(&output).unwrap(), b"previous delivery");
+    for manual in [
+        toc.replace("toc-leaf selected", "selected"),
+        toc.replace("toc other", "unrelated"),
+        toc.replace("toc-leaf selected", "toc-leaf-other"),
+        toc.replace("<nav class=", "<nav hidden class="),
+        r##"<html><body><!-- <nav class="toc"><a class="toc-leaf" href="#ch">Chapter</a></nav> --></body></html>"##.into(),
+        r##"<html><body><nav class="toc"><a href="#ch">Contents</a></nav><a class="toc-leaf" href="#ch">Outside</a></body></html>"##.into(),
+    ] {
+        fs::write(&html, manual).unwrap();
+        assert_eq!(
+            select_source_with_available(&html, None, &all).unwrap(),
+            (html.clone(), "chromium".into())
+        );
+    }
     fs::remove_file(&html).unwrap();
     assert!(select_source_with_available(&tex, Some("weasyprint"), &weasyprint).is_err());
 }

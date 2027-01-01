@@ -166,6 +166,16 @@ pub fn select_source_with_available(
             "HTML rendering requires existing sibling .html source"
         );
     }
+    if requested != Some("weasyprint")
+        && crate::html::HtmlSource::load(&source)?.html.requires_paged_toc()
+    {
+        ensure!(
+            requested.is_none() && available.contains("weasyprint"),
+            "{}",
+            crate::html::PAGED_TOC_ENGINE_ERROR
+        );
+        return Ok((source, "weasyprint".into()));
+    }
     let engine = requested
         .or_else(|| available.contains("chromium").then_some("chromium"))
         .or_else(|| available.contains("weasyprint").then_some("weasyprint"))

@@ -373,6 +373,12 @@ pub fn render_html(
     guard: Option<&Path>,
 ) -> Result<()> {
     render_html_with(source, output, guard, |policy, rendered| {
+        // Check the immutable admitted bytes, not a second mutable file read.
+        ensure!(
+            !crate::html::ParsedHtml::parse(&policy.source_text)?.requires_paged_toc(),
+            "{}",
+            crate::html::PAGED_TOC_ENGINE_ERROR
+        );
         let (mut browser, port, endpoint) = Browser::launch(browser, rendered.parent().unwrap())?;
         let result = (|| {
             let diagnostics = browser

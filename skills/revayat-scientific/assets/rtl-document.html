@@ -150,8 +150,9 @@
       font-size: 0.9em;
       break-before: page;
     }
-    /* Printed table of contents for books. Live page numbers from the
-       engine — never copy folios from the English source PDF. */
+    /* Printed table of contents for books. The toc-leaf marker requires
+       WeasyPrint for live page numbers; Chromium omits target-counter().
+       Never copy folios from the English source PDF. */
     nav.toc {
       break-after: page;
       page-break-after: always;
