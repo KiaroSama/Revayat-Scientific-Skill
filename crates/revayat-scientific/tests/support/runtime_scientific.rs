@@ -226,3 +226,99 @@ pub(super) fn multipart_geometry_images_math_and_verified_delivery() -> Result<(
     assert_eq!(fs::read(&f.output)?, approved);
     f.clean()
 }
+
+/// Retain actual printed scientific identifiers, not merely off-page text streams.
+pub(super) fn print_paragraph_identifiers_fit() -> Result<()> {
+    use revayat_scientific::{pdf, runtime, tex_container as tex, weasyprint_container};
+    use std::time::Duration;
+
+    let f = Fixture::new()?;
+    f.fonts()?;
+    let config = tex::runtime_config()?;
+    let template = fs::read_to_string(
+        repo().join("skills/revayat-scientific/assets/rtl-document.html"),
+    )?;
+    let (head, _) = template
+        .split_once("<body>")
+        .ok_or_else(|| anyhow::anyhow!("RTL template body missing"))?;
+    let head = head.replacen("size: 210mm 297mm", "size: 148mm 210mm", 1);
+    let term = format!("BEGINTERM{}ENDTERM", "ScientificIdentifier".repeat(11));
+    let code = format!("BEGINCODE{}ENDCODE", "ScientificIdentifier".repeat(11));
+    let body = format!(
+        r#"<body><p>متن <span dir="ltr" class="ltr">{term}</span> پایان</p><p>متن <code dir="ltr">{code}</code> پایان</p><p>کنترل <span dir="ltr">Control42</span> پایان</p></body></html>"#
+    );
+    let candidate = format!("{head}{body}");
+    const WRAP: &str = "    @media print {\n      p { overflow-wrap: break-word; }\n    }\n";
+    assert_eq!(candidate.matches(WRAP).count(), 1);
+    let baseline = candidate.replacen(WRAP, "", 1);
+
+    for (fixed, source) in [(false, baseline), (true, candidate)] {
+        fs::write(&f.source, &source)?;
+        weasyprint_container::render_html(&f.source, &f.output, config.clone(), None)?;
+        assert_eq!(fs::read_to_string(&f.source)?, source);
+        let document = pdf::open_pdf(&f.output, false)?;
+        let pages = pdf::geometry(&document)?;
+        assert_eq!(pages.len(), 1);
+        let [_, _, width, height] = pages[0].rect;
+        assert!((width - 148.0 * 72.0 / 25.4).abs() < 0.5);
+        assert!((height - 210.0 * 72.0 / 25.4).abs() < 0.5);
+
+        let mut extraction = runtime::CommandSpec::new(runtime::executable("pdftotext")?)
+            .args(["-enc", "UTF-8", "-bbox"]);
+        extraction
+            .args
+            .extend([f.output.clone().into_os_string(), "-".into()]);
+        extraction.cwd = Some(f.root.clone());
+        extraction.timeout = Duration::from_secs(30);
+        extraction.max_output = 2 * 1024 * 1024;
+        let extracted = runtime::run(&extraction)?;
+        anyhow::ensure!(
+            extracted.success(),
+            "Poppler failed: {}",
+            extracted.stderr_text()
+        );
+        let text = std::str::from_utf8(&extracted.stdout)?;
+        let start = text
+            .find("<html")
+            .ok_or_else(|| anyhow::anyhow!("missing Poppler XHTML root"))?;
+        let xml = roxmltree::Document::parse(&text[start..])?;
+        let words = xml
+            .descendants()
+            .filter(|n| n.is_element() && n.tag_name().name() == "word");
+        let mut visible = String::new();
+        for word in words {
+            let coordinate = |name| -> Result<f64> {
+                Ok(word
+                    .attribute(name)
+                    .ok_or_else(|| anyhow::anyhow!("missing word {name}"))?
+                    .parse()?)
+            };
+            let [x0, y0, x1, y1] = [
+                coordinate("xMin")?,
+                coordinate("yMin")?,
+                coordinate("xMax")?,
+                coordinate("yMax")?,
+            ];
+            if fixed {
+                assert!(
+                    x0 >= 0. && y0 >= 0. && x1 <= width && y1 <= height,
+                    "printed word outside the page: {x0}, {y0}, {x1}, {y1}"
+                );
+            }
+            visible.extend(
+                word.text()
+                    .unwrap_or("")
+                    .chars()
+                    .filter(char::is_ascii_alphanumeric),
+            );
+        }
+        assert_eq!(visible.matches("Control42").count(), 1);
+        // The negative control removes only the new rule. A raw PDF text stream
+        // can still contain glyphs outside the physical page; Poppler checks print visibility.
+        let expected = if fixed { 1 } else { 0 };
+        assert_eq!(visible.matches(term.as_str()).count(), expected);
+        assert_eq!(visible.matches(code.as_str()).count(), expected);
+        f.clean()?;
+    }
+    Ok(())
+}

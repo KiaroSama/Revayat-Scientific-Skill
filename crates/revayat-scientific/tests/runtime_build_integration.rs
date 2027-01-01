@@ -667,7 +667,8 @@ fn test_native_html_resource_denial_preserves_previous_output() -> Result<()> {
     );
     assert_eq!(fs::read(&f.output)?, approved);
     fs::remove_file(outside)?;
-    f.clean()
+    f.clean()?;
+    scientific::print_paragraph_identifiers_fit()
 }
 
 #[cfg(unix)]
