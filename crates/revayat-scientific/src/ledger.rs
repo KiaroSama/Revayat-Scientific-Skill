@@ -50,10 +50,13 @@ pub fn read_ledger(path: &Path, required: &[&str]) -> Result<Vec<Record>> {
 pub fn ledger_records(text: &str, required: &[&str]) -> Result<Vec<Record>> {
     ensure!(text.len() <= MAX_LEDGER_BYTES, "terms.tsv exceeds 1 MiB");
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let bytes = text.as_bytes();
     let newlines: Vec<usize> = text
         .bytes()
         .enumerate()
-        .filter(|(_, byte)| *byte == b'\n')
+        .filter(|(offset, byte)| {
+            *byte == b'\n' || (*byte == b'\r' && bytes.get(offset + 1) != Some(&b'\n'))
+        })
         .map(|(offset, _)| offset)
         .collect();
     let mut builder = csv::ReaderBuilder::new();
@@ -91,8 +94,8 @@ pub fn ledger_records(text: &str, required: &[&str]) -> Result<Vec<Record>> {
         let end = reader_base + reader.position().byte() as usize;
         let raw = &text[start..end];
         // The CSV reader skips empty physical records internally. Its record
-        // position may precede those records; count original LF boundaries,
-        // rather than its normalized record-line counter (notably with CRLF).
+        // position may precede those records; count original physical boundaries,
+        // rather than its normalized record-line counter (including CR and CRLF).
         let data_start = start + raw.len() - raw.trim_start_matches(['\r', '\n']).len();
         let line = (newlines.partition_point(|offset| *offset < data_start) + 1) as u64;
         let raw = &text[data_start..end];
