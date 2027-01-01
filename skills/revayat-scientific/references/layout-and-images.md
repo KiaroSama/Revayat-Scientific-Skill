@@ -33,6 +33,7 @@ Set the editable template before drafting. For a 152.4 × 228.6 mm source, for e
 
 ```css
 @page { size: 152.4mm 228.6mm; margin: 2.2cm; }
+:root { --print-figure-max-height: 135mm; }
 ```
 
 Those numbers are illustrative; use measured source dimensions and suitable source
@@ -43,6 +44,26 @@ fit every page onto A4, stretch content or shrink type until it is unreadable.
 Page count may grow from faithful Persian reflow; retain source-location mapping
 and regenerate the contents page. Preserving dimensions does not promise identical
 line breaks or pagination. An exact-facsimile request needs a separate layout plan.
+
+The HTML template's print-only figure height budget is `200mm` for the example
+A4 sheet with 22 mm top and bottom margins. Its 253 mm page body leaves 53 mm
+for the caption, figure spacing and body spacing. Update
+`--print-figure-max-height` beside `@page` for each measured page geometry:
+subtract the actual top/bottom margins, body and figure spacing and the expected
+caption height from the physical page height. The 135 mm example above is
+illustrative for a short caption. Measure long or multi-line captions and use a
+smaller budget or a reviewed layout exception; never assume every figure/caption
+will fit automatically. Keep the source page dimensions unchanged.
+
+The print limit reduces oversized displayed artwork proportionally; it does not
+resample the original image or change screen sizing. Check effective PPI and
+legibility at the resulting print size. When a renderer ignores HTML image sizing
+attributes, express the intended width in CSS and verify the printed size. For
+inline SVG, add `class="print-fit"` only after verifying a valid scaling
+`viewBox` and aspect-preserving alignment (for example
+`preserveAspectRatio="xMidYMid meet"`). SVG without a scaling viewBox or with
+non-aspect-preserving alignment needs an explicitly checked vector layout; do not
+apply the class and risk clipping or distorting the artwork.
 
 ## Preserve inline styles and text fit
 
