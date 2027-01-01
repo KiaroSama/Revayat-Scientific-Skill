@@ -54,6 +54,62 @@ fn translation_entry_points_preserve_user_choice() -> Result<()> {
     for number in 1..=9 {
         assert!(entry.lines().any(|line| line.starts_with(&format!("## Step {number}"))));
     }
+
+    let ids = ["persian", "persian-writing", "avoid-ai-writing", "ux-writing"];
+    let router = fs::read_to_string(skill.join("references/voice/README.md"))?;
+    let payload = d::Payload::collect(&skill, None)?;
+    for id in ids {
+        let native = root.join("skills").join(id);
+        let prefix = Path::new("references/voice/native-writing").join(id);
+        let fallback = skill.join(&prefix);
+        let header = fs::read_to_string(native.join("SKILL.md"))?;
+        let identity = format!("name: {id}");
+        assert!(header.lines().any(|line| line == identity));
+        assert!(router.contains(&format!("../../../{id}/SKILL.md")));
+        assert!(router.contains(&format!("native-writing/{id}/GUIDE.md")));
+        assert!(!fallback.join("SKILL.md").exists(), "fallback must not be discoverable");
+        assert!(native.join("LICENSE").is_file());
+        assert!(native.join("UPSTREAM-SKILL.md").is_file());
+
+        // The installer and .skill archive consume the same bounded Payload.
+        // Verify every native retained file is collected under its offline alias
+        // with identical bytes, and no separately discoverable duplicate.
+        let mut pending = vec![native.clone()];
+        let mut expected = Vec::new();
+        while let Some(directory) = pending.pop() {
+            for item in fs::read_dir(directory)? {
+                let item = item?;
+                let path = item.path();
+                if item.file_type()?.is_dir() {
+                    pending.push(path);
+                } else {
+                    assert!(item.file_type()?.is_file());
+                    let rel = path.strip_prefix(&native)?;
+                    let rel = if rel == Path::new("SKILL.md") {
+                        Path::new("GUIDE.md")
+                    } else {
+                        rel
+                    };
+                    let target = prefix.join(rel);
+                    assert_eq!(fs::read(&path)?, fs::read(skill.join(&target))?);
+                    assert!(payload.files.iter().any(|row| row.relative == target));
+                    expected.push(target);
+                }
+            }
+        }
+        assert_eq!(
+            payload.files.iter().filter(|row| row.relative.starts_with(&prefix)).count(),
+            expected.len()
+        );
+        for role in workflow.split("\n```text\n").skip(1) {
+            let prompt = role.split("\n```").next().unwrap();
+            assert!(prompt.contains(id), "missing {id} in a stage prompt");
+        }
+    }
+    for path in ["commands/translate-paper.md", "commands/revayat-scientific-qa.md",
+        "commands/revayat-scientific-resume.md"] {
+        assert!(fs::read_to_string(root.join(path))?.contains("voice/README.md"));
+    }
     Ok(())
 }
 
@@ -329,7 +385,26 @@ fn test_metadata_and_references() -> Result<()> {
     }
     let muse: serde_json::Value =
         serde_json::from_slice(&fs::read(root.join(".muse-plugin/plugin.json"))?)?;
-    assert_eq!(muse["capabilities"]["skills"][0]["path"], "skills/revayat-scientific/SKILL.md");
+    let skills = muse["capabilities"]["skills"].as_array().unwrap();
+    let ids = ["revayat-scientific", "persian", "persian-writing", "avoid-ai-writing", "ux-writing"];
+    assert_eq!(skills.len(), ids.len());
+    for id in ids {
+        let path = format!("skills/{id}/SKILL.md");
+        assert_eq!(skills.iter().filter(|entry| entry["id"] == id && entry["path"] == path).count(), 1);
+        assert!(root.join(path).is_file());
+    }
+    for path in [
+        ".antigravity-plugin/plugin.json", ".devin-plugin/plugin.json", ".claude-plugin/plugin.json",
+        ".cursor-plugin/plugin.json", ".copilot-plugin/plugin.json", ".kimi-plugin/plugin.json",
+    ] {
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(root.join(path))?)?;
+        let explicit = data["skills"].as_array().unwrap();
+        assert_eq!(explicit.len(), ids.len());
+        for id in ids {
+            let expected = format!("./skills/{id}");
+            assert!(explicit.iter().any(|entry| entry.as_str() == Some(expected.as_str())));
+        }
+    }
     let package: serde_json::Value = serde_json::from_slice(&fs::read(root.join("package.json"))?)?;
     assert_eq!(package["pi"]["skills"][0], "./skills");
     for path in [".hermes-plugin/INSTALL.md", ".opencode/INSTALL.md", ".pi/extensions/INSTALL.md"] {

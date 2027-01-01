@@ -9,3 +9,5 @@ For QA within a translation job, apply the independent review contract in
 `references/multi-agent-workflow.md`. For a standalone review, use the same
 located findings format and report who reviewed each part. This command does not
 replace missing translation-stage evidence or publish the document.
+
+Before translating, reviewing or correcting text, follow the bundled `references/voice/README.md` resolver and read all four native writing guides: `persian`, `persian-writing`, `avoid-ai-writing`, `ux-writing`. Apply relevant guidance only under the scientific precedence rules. Record any missing guide as an incomplete required voice pass.
