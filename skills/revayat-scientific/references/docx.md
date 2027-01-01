@@ -129,7 +129,13 @@ revayat-scientific docx create content.json translated.docx
 
 Each section begins on a new page and needs dimensions, all four margins and an
 ordered `blocks` array. Paragraphs need either `text` or `runs`; runs support text,
-bold, italic, font, size_pt, language and rtl. Paragraphs also support a built-in
+bold, italic, font, size_pt, language, rtl, optional `vertical_align`
+(`baseline`, `superscript` or `subscript`) and optional boolean `small_caps`.
+Use separate runs for exponent or chemical-index text (for example, a run
+with `"text": "2", "vertical_align": "subscript"` in H₂O). Omitted properties
+inherit the style; explicit `baseline` and `small_caps: false` override it.
+Small caps preserve the authored text rather than converting its case.
+Paragraphs also support a built-in
 Word paragraph style name, such as `Heading 1`, `Title`, `Quote` or `List Bullet`.
 Style definitions and their numbering/theme dependencies are retained; unknown
 styles and character/table styles used as paragraph styles are rejected.

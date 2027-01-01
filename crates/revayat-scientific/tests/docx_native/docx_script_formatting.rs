@@ -19,13 +19,16 @@ fn val(xml: &roxmltree::Document<'_>, name: &str) -> Option<String> {
 fn test_explicit_true_sets_both_script_properties() {
     for rtl in [true, false] {
         let s = paragraph(
-            &json!({"text":"علم Science","rtl":rtl,"bold":true,"italic":true}),
+            &json!({"text":"علم Science","rtl":rtl,"bold":true,"italic":true,
+                "vertical_align":"superscript","small_caps":true}),
             None,
         );
         let xml = roxmltree::Document::parse(&s).unwrap();
         for name in ["b", "i", "bCs", "iCs"] {
             assert_eq!(val(&xml, name).as_deref(), Some("1"));
         }
+        assert_eq!(val(&xml, "vertAlign").as_deref(), Some("superscript"));
+        assert_eq!(val(&xml, "smallCaps").as_deref(), Some("1"));
         assert_eq!(
             val(&xml, "rtl").as_deref(),
             Some(if rtl { "1" } else { "0" })
@@ -35,20 +38,23 @@ fn test_explicit_true_sets_both_script_properties() {
 #[test]
 fn test_explicit_false_overrides_both_script_properties() {
     let s = paragraph(
-        &json!({"text":"متن","bold":false,"italic":false}),
+        &json!({"text":"متن","bold":false,"italic":false,
+            "vertical_align":"baseline","small_caps":false}),
         Some("Heading 1"),
     );
     let xml = roxmltree::Document::parse(&s).unwrap();
     for name in ["b", "i", "bCs", "iCs"] {
         assert_eq!(val(&xml, name).as_deref(), Some("0"));
     }
+    assert_eq!(val(&xml, "vertAlign").as_deref(), Some("baseline"));
+    assert_eq!(val(&xml, "smallCaps").as_deref(), Some("0"));
     assert_eq!(val(&xml, "pStyle").as_deref(), Some("Heading1"));
 }
 #[test]
 fn test_omitted_properties_preserve_style_inheritance() {
     let s = paragraph(&json!({"text":"متن"}), Some("Heading 1"));
     let xml = roxmltree::Document::parse(&s).unwrap();
-    for name in ["b", "i", "bCs", "iCs"] {
+    for name in ["b", "i", "bCs", "iCs", "vertAlign", "smallCaps"] {
         assert_eq!(val(&xml, name), None);
     }
     assert_eq!(val(&xml, "pStyle").as_deref(), Some("Heading1"));
@@ -70,7 +76,8 @@ fn test_created_package_keeps_body_table_header_footer_formatting() {
     let f = Fixture::new();
     create(
         &f,
-        &content(json!({"text":"علم A","bold":true,"italic":false,"size_pt":11.3})),
+        &content(json!({"text":"علم A","bold":true,"italic":false,"size_pt":11.3,
+            "vertical_align":"subscript","small_caps":true})),
     );
     d::read_package(&f.source).unwrap();
     let m = read_zip(&f.source);
@@ -98,6 +105,8 @@ fn test_created_package_keeps_body_table_header_footer_formatting() {
             assert_eq!(property("bCs"), "1");
             assert_eq!(property("iCs"), "0");
             assert_eq!(property("sz"), property("szCs"));
+            assert_eq!(property("vertAlign"), "subscript");
+            assert_eq!(property("smallCaps"), "1");
             checked += 1;
         }
     }
@@ -108,11 +117,16 @@ fn test_invalid_style_boolean_preserves_existing_destination() {
     let f = Fixture::new();
     let source = f.root.join("content.json");
     fs::write(&f.output, b"previous approved document").unwrap();
-    fs::write(
-        &source,
-        serde_json::to_vec(&content(json!({"text":"علم","bold":"false"}))).unwrap(),
-    )
-    .unwrap();
-    assert!(d::create_document(&source, &f.output).is_err());
-    assert_eq!(fs::read(&f.output).unwrap(), b"previous approved document");
+    for run in [
+        json!({"text":"علم","bold":"false"}),
+        json!({"text":"علم","small_caps":"false"}),
+        json!({"text":"علم","small_caps":null}),
+        json!({"text":"علم","vertical_align":"super"}),
+        json!({"text":"علم","vertical_align":1}),
+        json!({"text":"علم","vertical_align":null}),
+    ] {
+        fs::write(&source, serde_json::to_vec(&content(run)).unwrap()).unwrap();
+        assert!(d::create_document(&source, &f.output).is_err());
+        assert_eq!(fs::read(&f.output).unwrap(), b"previous approved document");
+    }
 }

@@ -232,7 +232,16 @@ pub fn paragraph_xml(
         let item = object(
             item,
             &["text"],
-            &["bold", "italic", "font", "size_pt", "language", "rtl"],
+            &[
+                "bold",
+                "italic",
+                "font",
+                "size_pt",
+                "language",
+                "rtl",
+                "vertical_align",
+                "small_caps",
+            ],
         )?;
         let value = text(&item["text"])?;
         let run_rtl = boolean(item.get("rtl"), rtl)?;
@@ -266,11 +275,27 @@ pub fn paragraph_xml(
                 budget::push_xml(&mut out, &on_off(complex, enabled), MAX_XML)?;
             }
         }
+        if let Some(value) = item.get("small_caps") {
+            let enabled = boolean(Some(value), false)?;
+            budget::push_xml(&mut out, &on_off("smallCaps", enabled), MAX_XML)?;
+        }
         if let Some(size) = item.get("size_pt") {
             let size = (number(size, 1., 200.)? * 2.).floor() as u32;
             budget::push_xml(
                 &mut out,
                 &format!("<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>"),
+                MAX_XML,
+            )?;
+        }
+        if let Some(value) = item.get("vertical_align") {
+            let align = value.as_str().context("vertical_align must be a string")?;
+            ensure!(
+                matches!(align, "baseline" | "superscript" | "subscript"),
+                "vertical_align must be baseline, superscript or subscript"
+            );
+            budget::push_xml(
+                &mut out,
+                &format!("<w:vertAlign w:val=\"{align}\"/>"),
                 MAX_XML,
             )?;
         }
