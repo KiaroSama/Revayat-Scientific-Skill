@@ -727,6 +727,33 @@ fn term_brief_bounds_and_persian_columns_are_explicit() {
     assert_eq!(hits[0].locations[0].column, 5);
     assert_eq!(hits[0].locations.len(), 64);
     assert!(hits[0].more_matches);
+    // Term coordinates use physical lines even when imported UTF-8 text has
+    // mixed line endings. Verify the real brief retains the original bytes.
+    let d = tempfile::tempdir().unwrap();
+    let source = d.path().join("source.txt");
+    let ledger = d.path().join("terms.tsv");
+    let mixed = "متن node\rnode\r\nفا node\nnode";
+    let data = "source\toutput\nnode\tگره\n";
+    fs::write(&source, mixed).unwrap();
+    fs::write(&ledger, data).unwrap();
+    let brief = terms::term_brief(&source, &ledger, "fa").unwrap();
+    assert_eq!(brief.terms.len(), 1);
+    assert_eq!(
+        brief.terms[0].locations,
+        [
+            terms::TermLocation { line: 1, column: 5 },
+            terms::TermLocation { line: 2, column: 1 },
+            terms::TermLocation { line: 3, column: 4 },
+            terms::TermLocation { line: 4, column: 1 },
+        ]
+    );
+    assert!(!brief.terms[0].more_matches);
+    assert_eq!(fs::read(&source).unwrap(), mixed.as_bytes());
+    assert_eq!(fs::read(&ledger).unwrap(), data.as_bytes());
+    assert_eq!(
+        brief.source_sha256,
+        revayat_scientific::resource::sha256(mixed.as_bytes())
+    );
     assert!(terms::approved_rows("source\toutput\n").unwrap().is_empty());
     let data = format!(
         "source\toutput\n{}",
