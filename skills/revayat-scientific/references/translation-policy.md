@@ -1,5 +1,7 @@
 # Translation and review roles
 
+Before every translation, review and edit, read all four mandatory bundled guides (`persian`, `persian-writing`, `avoid-ai-writing`, `ux-writing`) through [voice/README.md](voice/README.md), regardless of source or target language. Apply only advice consistent with the source and scientific terminology, register, protected notation and layout. Use the native plugin sibling paths or complete local archive fallback; record which guides were applied. Missing required guidance leaves the voice pass incomplete.
+
 Follow the [six-stage workflow](multi-agent-workflow.md) on every translation. Use the current host's tools and the requested model where available. Assign separate specialists only when the user consents. If the user chooses solo work or the host cannot delegate, record the reason and complete all six sequential passes. Record Stages 3 and 6 as self-review in `progress.md`. A failed or denied assignment leaves its stage incomplete. Record the actual reviewer and coverage.
 
 ## Independent review

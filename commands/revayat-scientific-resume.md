@@ -22,3 +22,5 @@ part using `references/long-documents.md`. Do not restart unchanged approved wor
 If records are missing, inspect the existing source and output before rebuilding
 the inventory. Report the missing evidence and never infer that an absent review
 passed. Finish with the same strict, PDF and visual gates as a new translation.
+
+Before translating, reviewing or correcting text, follow the bundled `references/voice/README.md` resolver and read all four native writing guides: `persian`, `persian-writing`, `avoid-ai-writing`, `ux-writing`. Apply relevant guidance only under the scientific precedence rules. Record any missing guide as an incomplete required voice pass.

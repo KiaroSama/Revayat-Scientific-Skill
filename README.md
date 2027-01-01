@@ -42,6 +42,8 @@ Revayat is an agent skill and a native Rust executable. The host agent performs 
 
 ## Install
 
+The project plugin exposes five native skills: `revayat-scientific`, `persian`, `persian-writing`, `avoid-ai-writing`, and `ux-writing`. Every scientific translation and review reads all four writing guides via the [bundled voice router](skills/revayat-scientific/references/voice/README.md), with scientific fidelity taking precedence. Signed standalone archives and the existing native single-skill installer include an identical local reading fallback; they do not register four extra sibling skills.
+
 Install the [pinned Rust toolchain](https://rustup.rs/) to build from source:
 
 ```console

@@ -1,7 +1,7 @@
 {
   "name": "revayat-scientific",
   "version": "2.8.0",
-  "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
+  "description": "Scientific and technical translation into accurate Persian, with source fidelity, RTL and layout review. Includes native persian, persian-writing, avoid-ai-writing and ux-writing guides, plus Vazirmatn.",
   "author": {
     "name": "Kiaro Sama",
     "url": "https://github.com/KiaroSama"
@@ -9,5 +9,11 @@
   "homepage": "https://github.com/KiaroSama/Revayat-Scientific-Skill",
   "repository": "https://github.com/KiaroSama/Revayat-Scientific-Skill",
   "license": "GPL-3.0-or-later",
-  "skills": "./skills/"
+  "skills": [
+    "./skills/revayat-scientific",
+    "./skills/persian",
+    "./skills/persian-writing",
+    "./skills/avoid-ai-writing",
+    "./skills/ux-writing"
+  ]
 }

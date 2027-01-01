@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "name": "revayat-scientific",
   "version": "2.8.0",
-  "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
+  "description": "Scientific and technical translation into accurate Persian, with source fidelity, RTL and layout review. Includes native persian, persian-writing, avoid-ai-writing and ux-writing guides, plus Vazirmatn.",
   "displayName": "Revayat Scientific",
   "compat": {
     "source": "native",
@@ -13,6 +13,22 @@
       {
         "id": "revayat-scientific",
         "path": "skills/revayat-scientific/SKILL.md"
+      },
+      {
+        "id": "persian",
+        "path": "skills/persian/SKILL.md"
+      },
+      {
+        "id": "persian-writing",
+        "path": "skills/persian-writing/SKILL.md"
+      },
+      {
+        "id": "avoid-ai-writing",
+        "path": "skills/avoid-ai-writing/SKILL.md"
+      },
+      {
+        "id": "ux-writing",
+        "path": "skills/ux-writing/SKILL.md"
       }
     ],
     "commands": [],

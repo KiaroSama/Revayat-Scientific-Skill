@@ -1,9 +1,9 @@
 {
   "$schema": "https://code.claude.com/schemas/marketplace.json",
   "name": "revayat-scientific-skill",
-  "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
+  "description": "Scientific and technical translation into accurate Persian, with source fidelity, RTL and layout review. Includes native persian, persian-writing, avoid-ai-writing and ux-writing guides, plus Vazirmatn.",
   "metadata": {
-    "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use."
+    "description": "Scientific and technical translation into accurate Persian, with source fidelity, RTL and layout review. Includes native persian, persian-writing, avoid-ai-writing and ux-writing guides, plus Vazirmatn."
   },
   "owner": {
     "name": "Kiaro Sama",
@@ -13,7 +13,7 @@
     {
       "name": "revayat-scientific",
       "source": "./",
-      "description": "Translate scientific and technical work into natural Persian. Verify names and pronunciations online, check RLI/PDI isolation, and split book batches across agents. Includes Vazirmatn for offline use.",
+      "description": "Scientific and technical translation into accurate Persian, with source fidelity, RTL and layout review. Includes native persian, persian-writing, avoid-ai-writing and ux-writing guides, plus Vazirmatn.",
       "version": "2.8.0",
       "author": {
         "name": "Kiaro Sama",

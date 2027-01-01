@@ -245,11 +245,7 @@ when offline, retain the original spelling and mark it `[unverified pronunciatio
 If an online search is inconclusive, record the URLs and unresolved issue without
 guessing. Retain the ledger with the editable source.
 
-In Stages 1, 3, 4 and 6, read and apply
-[`voice/README.md`](references/voice/README.md#stage-routes), the five
-[`voice/persian/`](references/voice/persian/SKILL.md) files it routes, and
-[`voice/humanizer/SKILL.md`](references/voice/humanizer/SKILL.md). Use the bundled
-guidance on every run without an external plugin. Write idiomatic scholarly Persian
+Before any translation, prose correction or review, and in every stage and resumed run, load the four required native guides `persian`, `persian-writing`, `avoid-ai-writing` and `ux-writing` through [the bundled voice router](references/voice/README.md). Read all four even when the source or requested output language differs; apply only relevant advice. Use the plugin sibling paths or the complete offline archive fallback described there, never an external plugin. Record what was actually read and applied; a missing required guide leaves the voice pass incomplete. Supplemental Persian legacy and Humanizer guidance remain available under the router. Write idiomatic scholarly Persian
 that reads like a human translator's work, without robotic calques, officialese or
 AI tells. Preserve scientific claims, hedges and precision; voice edits cannot add
 facts or override the approved glossary.
@@ -348,7 +344,7 @@ neighbor context for drafting and review; label actual coverage and error severi
 
 In Stage 3, verify the live lookup and supporting URLs for unfamiliar terms and
 proper nouns in `WORK/terms.tsv` or Stage 1's proposals. After fidelity review,
-apply the bundled Persian and Humanizer patterns and compare with
+apply all four mandatory local writing guides plus relevant supplemental Persian and Humanizer patterns from the [voice router](references/voice/README.md) and compare with
 [fluency-gold.md](references/fluency-gold.md). Flag officialese, calques and AI
 tells against the source register.
 Follow the [precedence rule](references/voice/README.md#precedence). Recheck each
