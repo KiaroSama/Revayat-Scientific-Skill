@@ -128,6 +128,19 @@
       border: 1px solid #444;
       padding: 0.4rem 0.6rem;
     }
+    @media print {
+      /* Auto table sizing lets a single unbroken identifier expand the
+         table past the page and clip neighboring cells. Fixed print
+         sizing also preserves legible short columns. Use colgroup for
+         reviewed source-specific column proportions. */
+      table {
+        table-layout: fixed;
+      }
+      th, td, th a, td a {
+        overflow-wrap: break-word;
+        overflow-wrap: anywhere;
+      }
+    }
     td.num, th.num {
       direction: ltr;
       unicode-bidi: isolate;
