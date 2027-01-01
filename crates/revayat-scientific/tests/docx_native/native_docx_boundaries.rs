@@ -182,6 +182,43 @@ fn content_and_image_aliases_and_unsafe_image_paths_preserve_inputs() {
 }
 
 #[test]
+fn tall_inline_figure_requires_a_width_that_fits_the_section() {
+    let f = Fixture::new();
+    let figure = f.root.join("tall.png");
+    image::RgbImage::from_pixel(10, 40, image::Rgb([25, 80, 120]))
+        .save(&figure)
+        .unwrap();
+    let original = fs::read(&figure).unwrap();
+    let input = f.root.join("content.json");
+    let mut specification = content(json!({"text":"Scientific text"}));
+    specification["sections"][0]["blocks"] =
+        json!([{"type":"image","path":"tall.png","width_mm":80}]);
+    fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
+    fs::write(&f.output, b"previous delivery").unwrap();
+    let error = d::create_document(&input, &f.output).unwrap_err();
+    assert!(
+        error.to_string().contains("exceeds usable section height"),
+        "{error:#}"
+    );
+    assert_eq!(fs::read(&f.output).unwrap(), b"previous delivery");
+    assert_eq!(fs::read(&figure).unwrap(), original);
+
+    specification["sections"][0]["blocks"][0]["width_mm"] = json!(50);
+    fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
+    d::create_document(&input, &f.source).unwrap();
+    let members = read_zip(&f.source);
+    assert_eq!(members["word/media/image1.png"], original);
+    let body = String::from_utf8(members["word/document.xml"].clone()).unwrap();
+    let xml = roxmltree::Document::parse(&body).unwrap();
+    let extent = xml.descendants().find(|n| {
+        n.has_tag_name(("http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing", "extent"))
+    }).unwrap();
+    assert_eq!(extent.attribute("cx"), Some("1800000"));
+    assert_eq!(extent.attribute("cy"), Some("7200000"));
+    f.clean();
+}
+
+#[test]
 fn docx_rejects_late_input_change() {
     let f = Fixture::new();
     let patch_path = f.root.join("patch.json");

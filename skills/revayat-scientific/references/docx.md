@@ -150,7 +150,12 @@ Images must be explicitly named single-frame PNG/JPEG files inside the content
 JSON's directory. Links, path escapes, abnormal EXIF orientation and oversized
 images are rejected. Image bytes are embedded unchanged and displayed at the
 specified width with the original aspect ratio; no upscaling or invented detail
-is applied. Use the image-preservation workflow for any necessary preprocessing.
+is applied. If that width would make the inline figure taller than the usable
+section height (page height minus top and bottom margins), creation rejects it
+before publication. Explicitly choose a fitting width or an appropriate section
+geometry; the writer does not crop or silently resize the figure. The rendered
+page still requires inspection for surrounding text, captions and spacing. Use
+the image-preservation workflow for any necessary preprocessing.
 Fonts are referenced, not bundled or guaranteed usable by the target renderer.
 Check the exact family and face in that renderer, not only a font file or registry
 entry. Even membership in the renderer's available-font list does not prove that
