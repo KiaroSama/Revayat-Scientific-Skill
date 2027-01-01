@@ -209,3 +209,18 @@ fn ledger_accepts_comment_after_blank_record() {
         assert!(ledger_records(&(data + lf + "bad"), &["source", "output"]).is_err());
     }
 }
+
+#[test]
+fn physical_locations_count_cr_and_mixed_line_endings_once() {
+    for text in [
+        "source\toutput\tevidence\ralpha\tfirst\t\"one\rtwo\"\r\r# comment\rbeta\tsecond\tnote\r",
+        "source\toutput\tevidence\r\nalpha\tfirst\t\"one\rtwo\"\n\r\n# comment\rbeta\tsecond\tnote\r\n",
+    ] {
+        let records = ledger_records(text, &["source", "output"]).unwrap();
+        assert_eq!(
+            records.iter().map(|r| r.ledger_line).collect::<Vec<_>>(),
+            [2, 6]
+        );
+        assert_eq!(records[1].get("source"), "beta");
+    }
+}
