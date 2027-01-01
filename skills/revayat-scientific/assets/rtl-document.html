@@ -25,6 +25,11 @@
       size: 210mm 297mm;
       margin: 2.2cm;
     }
+    :root {
+      /* Keep this budget in sync with measured @page height and margins.
+         The A4 example leaves room for body spacing and a short caption. */
+      --print-figure-max-height: 200mm;
+    }
     body {
       margin: 1.5rem auto;
       max-width: 46rem;
@@ -108,6 +113,14 @@
       background: #fff;
       mix-blend-mode: normal;
       filter: none;
+    }
+    @media print {
+      figure img,
+      /* Opt in only after checking that the SVG has a scaling viewBox. */
+      figure svg.print-fit {
+        max-height: var(--print-figure-max-height);
+        object-fit: contain;
+      }
     }
     figcaption, caption {
       font-size: 0.95em;
