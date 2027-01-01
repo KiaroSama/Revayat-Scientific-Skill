@@ -49,6 +49,9 @@
     p {
       margin: 0.85em 0;
     }
+    @media print {
+      p { overflow-wrap: break-word; }
+    }
     /* Keep the explicit dir="ltr" attribute together with CSS isolation so
        the intended direction survives export and native browser rendering. */
     .ltr,
