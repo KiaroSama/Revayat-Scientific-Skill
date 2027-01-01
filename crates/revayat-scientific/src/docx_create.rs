@@ -625,6 +625,14 @@ fn create_with_budget(
                     let image_width = number(&block["width_mm"], 1., width - left - right)?;
                     let cx = (image_width * 36000.).round() as u64;
                     let cy = (cx as f64 * pixels_h as f64 / pixels_w as f64).round() as u64;
+                    // An inline drawing cannot flow across page boundaries. Preserve its
+                    // requested width and aspect ratio, rather than silently shrinking it
+                    // or emitting a figure taller than the section's body rectangle.
+                    let usable_height = twips(height).saturating_sub(twips(top) + twips(bottom));
+                    ensure!(
+                        cy <= usable_height * 635,
+                        "image height at requested width exceeds usable section height"
+                    );
                     image_count += 1;
                     let part = format!("word/media/image{image_count}.{extension}");
                     members.push((part.clone(), data));
