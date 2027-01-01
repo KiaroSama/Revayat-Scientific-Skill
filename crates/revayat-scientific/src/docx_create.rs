@@ -552,7 +552,9 @@ fn create_with_budget(
             let story = if let Some(value) = spec.get(kind) {
                 paragraph_xml(value, lang, rtl)?
             } else {
-                "<w:p/>".to_owned()
+                // An explicit empty story prevents inheritance from the preceding
+                // section. Keep it, but do not reserve a full line of body height.
+                "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"1\" w:lineRule=\"exact\"/></w:pPr></w:p>".to_owned()
             };
             let data = xml_part(tag, &story);
             budget.member(data.len() as u64, true)?;
@@ -566,7 +568,9 @@ fn create_with_budget(
         if index > 0 {
             section.push_str("<w:type w:val=\"nextPage\"/>");
         }
-        section.push_str(&format!("<w:pgSz w:w=\"{}\" w:h=\"{}\" w:orient=\"{}\"/><w:pgMar w:top=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:right=\"{}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/><w:cols w:space=\"720\"/></w:sectPr>",twips(width),twips(height),if width>height{"landscape"}else{"portrait"},twips(top),twips(bottom),twips(left),twips(right)));
+        let header_distance = if spec.contains_key("header") { 720 } else { 0 };
+        let footer_distance = if spec.contains_key("footer") { 720 } else { 0 };
+        section.push_str(&format!("<w:pgSz w:w=\"{}\" w:h=\"{}\" w:orient=\"{}\"/><w:pgMar w:top=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:right=\"{}\" w:header=\"{header_distance}\" w:footer=\"{footer_distance}\" w:gutter=\"0\"/><w:cols w:space=\"720\"/></w:sectPr>",twips(width),twips(height),if width>height{"landscape"}else{"portrait"},twips(top),twips(bottom),twips(left),twips(right)));
         let blocks = spec["blocks"]
             .as_array()
             .filter(|a| a.len() <= 10000)

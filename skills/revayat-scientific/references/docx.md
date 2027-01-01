@@ -135,7 +135,12 @@ Style definitions and their numbering/theme dependencies are retained; unknown
 styles and character/table styles used as paragraph styles are rejected.
 Tables require rectangular rows of strings or paragraph objects.
 Paragraph/table language and direction can override the document defaults.
-Headers/footers accept strings or paragraph objects and are independent per section.
+Headers/footers accept strings or paragraph objects and are independent per section. Omit
+an unused header or footer to preserve the requested body margins: a minimal
+empty story prevents inheritance without a normal-height paragraph or a fixed
+offset. Explicitly authored stories (including empty strings) keep their
+normal spacing and offset. Renderers may still impose their own minimum
+printable margin, including when a zero margin is requested.
 
 Scientific values, Latin units, equations and identifiers need explicit LTR
 paragraphs or runs with their actual language, including inside RTL table cells.

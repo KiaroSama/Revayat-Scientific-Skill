@@ -245,6 +245,87 @@ fn test_create_sections_rtl_tables_images_and_edit() {
             assert_eq!(read_zip(&f.output)[name], *bytes);
         }
     }
+    verify_omitted_story_margins();
+}
+
+fn verify_omitted_story_margins() {
+    let f = Fixture::new();
+    let mut sections = Vec::new();
+    for (index, margin) in [0., 3., 5., 10., 18.].into_iter().enumerate() {
+        let mut section = json!({
+            "width_mm":160,"height_mm":240,
+            "margins_mm":{"top":margin,"bottom":margin,"left":15,"right":15},
+            "blocks":[{"type":"paragraph","text":"Body"}]
+        });
+        if matches!(index, 0 | 2 | 3) {
+            section["header"] = json!(if index == 3 { "" } else { "Authored header" });
+        }
+        if matches!(index, 0 | 2 | 4) {
+            section["footer"] = json!(if index == 4 { "" } else { "Authored footer" });
+        }
+        sections.push(section);
+    }
+    create(
+        &f,
+        &json!({"language":"en-US","rtl":false,"sections":sections}),
+    );
+    d::read_package(&f.source).unwrap();
+    let members = read_zip(&f.source);
+    let document = roxmltree::Document::parse(
+        std::str::from_utf8(&members["word/document.xml"]).unwrap(),
+    )
+    .unwrap();
+    let section_nodes: Vec<_> = document
+        .descendants()
+        .filter(|n| n.has_tag_name((d::W, "sectPr")))
+        .collect();
+    let relationships = std::str::from_utf8(&members["word/_rels/document.xml.rels"]).unwrap();
+    assert_eq!(section_nodes.len(), sections.len());
+    for (index, (section, spec)) in section_nodes.iter().zip(&sections).enumerate() {
+        let geometry = section
+            .children()
+            .find(|n| n.has_tag_name((d::W, "pgMar")))
+            .unwrap();
+        for name in ["top", "bottom"] {
+            let mm = spec["margins_mm"][name].as_f64().unwrap();
+            let twips = (mm / 25.4 * 1440.).round().to_string();
+            assert_eq!(geometry.attribute((d::W, name)), Some(twips.as_str()));
+        }
+        for kind in ["header", "footer"] {
+            let name = format!("{kind}Reference");
+            let reference = section
+                .children()
+                .find(|n| n.has_tag_name((d::W, name.as_str())))
+                .unwrap();
+            let id = format!("rId{kind}{}", index + 1);
+            let target = format!("{kind}{}.xml", index + 1);
+            const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+            assert_eq!(reference.attribute((R, "id")), Some(id.as_str()));
+            assert!(relationships.contains(&format!("Id=\"{id}\"")));
+            assert!(relationships.contains(&format!("Target=\"{target}\"")));
+            let story = std::str::from_utf8(&members[&format!("word/{target}")]).unwrap();
+            if let Some(authored) = spec.get(kind) {
+                assert_eq!(geometry.attribute((d::W, kind)), Some("720"));
+                assert!(story.contains(&d::paragraph_xml(authored, "en-US", false).unwrap()));
+            } else {
+                assert_eq!(geometry.attribute((d::W, kind)), Some("0"));
+                let xml = roxmltree::Document::parse(story).unwrap();
+                let spacing = xml
+                    .descendants()
+                    .find(|n| n.has_tag_name((d::W, "spacing")))
+                    .unwrap();
+                for (key, value) in [
+                    ("before", "0"),
+                    ("after", "0"),
+                    ("line", "1"),
+                    ("lineRule", "exact"),
+                ] {
+                    assert_eq!(spacing.attribute((d::W, key)), Some(value));
+                }
+                assert!(!xml.descendants().any(|n| n.has_tag_name((d::W, "t"))));
+            }
+        }
+    }
 }
 
 #[test]
