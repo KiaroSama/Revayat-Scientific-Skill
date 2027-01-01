@@ -158,8 +158,11 @@ The report is JSON and records native tool discovery. Availability does not prov
 | Poppler unavailable | PDF verification cannot be claimed complete |
 
 Automatic HTML rendering prefers Chromium and selects WeasyPrint if Chromium is
-unavailable and the isolated engine is ready. Set `--engine weasyprint` to choose
-only that route. Check the actual rendered PDF before claiming verified delivery.
+unavailable and the isolated engine is ready. An HTML table of contents marked
+with `nav.toc` and `a.toc-leaf` requires WeasyPrint for generated page numbers;
+auto selects that backend, and explicit Chromium or missing WeasyPrint is an
+error. Set `--engine weasyprint` to choose only that route. Check the actual
+rendered PDF before claiming verified delivery.
 
 The executable embeds `Vazirmatn-Regular.ttf`, `Vazirmatn-Bold.ttf` and
 `OFL.txt` from `crates/revayat-scientific/assets/fonts/`. Extract to `WORK/fonts/`

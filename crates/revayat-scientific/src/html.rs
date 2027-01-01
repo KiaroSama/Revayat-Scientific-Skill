@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 #[path = "html_bidi.rs"]
 mod bidi;
+#[path = "html_print.rs"]
+mod print;
+pub(crate) use print::PAGED_TOC_ENGINE_ERROR;
 
 pub(crate) fn member(set: &str, value: &str) -> bool {
     set.split_ascii_whitespace().any(|x| x == value)

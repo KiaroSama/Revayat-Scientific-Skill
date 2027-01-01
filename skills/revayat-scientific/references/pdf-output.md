@@ -18,8 +18,14 @@ revayat-scientific fonts --offline job/fonts
 | `.html` / `.htm` | `weasyprint` | Configured Linux Docker/Podman document image with WeasyPrint and effective isolated resource controls |
 
 For automatic HTML builds, the application prefers Chromium and can select
-WeasyPrint when Chromium is unavailable. Use `--engine weasyprint` to request
-only that route. The build probes WeasyPrint inside the configured image and
+WeasyPrint when Chromium is unavailable. For the shipped HTML template, a
+`nav.toc` containing an `a.toc-leaf` reserves a live target-page counter and
+requires WeasyPrint. Auto selection chooses WeasyPrint for that source even when
+Chromium is available; explicit Chromium or a missing WeasyPrint backend is an
+error because Chromium omits these page numbers. For manually supplied folios,
+remove `toc-leaf`, then verify every number against the final PDF (never copy
+folios from the original source). Use `--engine weasyprint` to request only
+that route. The build probes WeasyPrint inside the configured image and
 requires effective containment and verified cleanup. Readiness confirms the
 engine is available. A verified delivery requires an actual checked render.
 
