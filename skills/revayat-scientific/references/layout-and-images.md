@@ -51,6 +51,15 @@ code/math as styled runs or spans in DOCX, LaTeX and HTML-PDF. Use format-native
 styles with Vazirmatn Regular/Bold as the default Persian faces; keep required
 math or code fonts. Do not flatten styled text into plain runs.
 
+For HTML tables, the default template fixes column layout only in print and wraps
+long identifiers and links rather than clipping adjacent cells. Supply an explicit
+`<colgroup>` with reviewed column proportions when the source requires unequal
+widths, and make the first row or column group establish every column (including
+spanning headers). Inspect the actual printed page rather than relying on screen layout.
+Preserve identifiers, numeric units and LTR isolates as source text, with no
+inserted characters, clipping, or silent font shrinking. For intrinsically wide
+figures or formulas, inspect and choose a source-appropriate layout separately.
+
 At layout, file re-check and final review, verify that Persian expansion causes
 no clipping or overflow in table cells, figure captions, columns, headers,
 footers or callouts. Set leading to prevent overlap of ascenders, descenders and
