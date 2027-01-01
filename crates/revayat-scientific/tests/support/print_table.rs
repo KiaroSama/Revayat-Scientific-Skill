@@ -1,5 +1,38 @@
 use revayat_scientific::{pdf, render};
-use std::{fmt::Write, fs, path::PathBuf};
+use std::{
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
+
+// These exact controls retain the source text and the legacy CSS, including
+// its generic link wrapping. Only the newly added print-table rules differ.
+const PRINT_TABLE_RULE: &str = r#"    @media print {
+      /* Auto table sizing lets a single unbroken identifier expand the
+         table past the page and clip neighboring cells. Fixed print
+         sizing also preserves legible short columns. Use colgroup for
+         reviewed source-specific column proportions. */
+      table {
+        table-layout: fixed;
+      }
+      th, td, th a, td a {
+        overflow-wrap: break-word;
+        overflow-wrap: anywhere;
+      }
+    }
+"#;
+const TABLE_WRAP_RULE: &str = r#"      th, td, th a, td a {
+        overflow-wrap: break-word;
+        overflow-wrap: anywhere;
+      }
+"#;
+
+fn compact_stored_text(path: &Path) -> anyhow::Result<String> {
+    Ok(pdf::stored_pdf_text(path)?
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect())
+}
 
 pub(super) fn run() -> anyhow::Result<()> {
     let work = tempfile::tempdir()?;
@@ -60,12 +93,11 @@ pub(super) fn run() -> anyhow::Result<()> {
             assert!(text.contains("ROWLABEL") && text.contains("ENDLABEL"));
         }
     }
-    let text = pdf::stored_pdf_text(&delivery)?;
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let compact = compact_stored_text(&delivery)?;
     for identifier in &identifiers {
         assert!(
             compact.contains(identifier),
-            "identifier clipped or changed: {identifier}"
+            "identifier missing or changed in stored text: {identifier}"
         );
     }
     for row in 1..=36 {
@@ -75,6 +107,38 @@ pub(super) fn run() -> anyhow::Result<()> {
     }
     assert!(compact.contains("TABLEAFTER"));
     assert_eq!(fs::read_to_string(source)?, source_text);
+
+    // Stored stream text is not a geometric clipping detector. Qualify the
+    // presence check against the same Chromium fixture with the exact old CSS
+    // and with fixed table layout but no new wrapping rule. A browser that
+    // starts retaining clipped glyphs would make this negative control fail
+    // rather than silently turn the positive check into false reassurance.
+    assert_eq!(source_text.matches(PRINT_TABLE_RULE).count(), 1);
+    assert_eq!(source_text.matches(TABLE_WRAP_RULE).count(), 1);
+    for (name, removed_rule, missing_end_cells) in [
+        ("auto-layout", PRINT_TABLE_RULE, true),
+        ("fixed-no-wrap", TABLE_WRAP_RULE, false),
+    ] {
+        let control_html = source_text.replacen(removed_rule, "", 1);
+        let control_source = work.path().join(format!("{name}.html"));
+        let control_pdf = work.path().join(format!("{name}.pdf"));
+        fs::write(&control_source, &control_html)?;
+        render::render_html(&control_source, &control_pdf, &browser, None)?;
+        let stored = compact_stored_text(&control_pdf)?;
+        assert!(
+            identifiers
+                .iter()
+                .any(|identifier| !stored.contains(identifier)),
+            "{name}: stored-text check did not distinguish an unwrapped identifier"
+        );
+        if missing_end_cells {
+            assert!(
+                (1..=36).any(|row| !stored.contains(&format!("END{row:03}"))),
+                "{name}: stored-text check did not distinguish a missing adjacent cell"
+            );
+        }
+        assert_eq!(fs::read_to_string(control_source)?, control_html);
+    }
     if let Some(evidence) = std::env::var_os("SCIENTIFIC_EVIDENCE_DIR") {
         let dir = PathBuf::from(evidence);
         fs::create_dir_all(&dir)?;
