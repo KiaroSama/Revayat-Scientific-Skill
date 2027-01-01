@@ -71,7 +71,10 @@ const LINUX_EXPECTED: &[(&str, &[&str])] = &[
     ),
     (
         "native_html",
-        &["test_two_page_render_matches_explicit_equivalent_markup"],
+        &[
+            "test_two_page_render_matches_explicit_equivalent_markup",
+            "test_print_table_long_identifiers_keep_all_cells_and_page_geometry",
+        ],
     ),
     (
         "include_token_contract",

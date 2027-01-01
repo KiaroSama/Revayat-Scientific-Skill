@@ -749,3 +749,12 @@ fn foreign_unquoted_attribute_slash_is_a_value_not_a_false_closer() {
 mod html_isolates;
 #[path = "support/style_only_mirror.rs"]
 mod style_only_mirror;
+
+#[path = "support/print_table.rs"]
+mod print_table;
+
+#[test]
+#[ignore = "requires sandboxed Chromium and bundled Persian fonts; scientific CI verifies real printed table contents"]
+fn test_print_table_long_identifiers_keep_all_cells_and_page_geometry() -> anyhow::Result<()> {
+    print_table::run()
+}
