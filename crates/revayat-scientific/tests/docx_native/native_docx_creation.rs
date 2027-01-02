@@ -51,6 +51,52 @@ fn built_in_paragraph_styles_retain_numbering_and_theme_dependencies() {
     fs::write(&f.output, b"approved output").unwrap();
     assert!(d::create_document(&input, &f.output).is_err());
     assert_eq!(fs::read(&f.output).unwrap(), b"approved output");
+
+    specification["sections"][0]["blocks"] = json!([{
+        "type": "table",
+        "rows": [["heading one", "unit"], ["heading two", "value"], ["body", "123"]]
+    }]);
+    create(&f, &specification);
+    let baseline = read_zip(&f.source)["word/document.xml"].clone();
+    for count in 0..=3 {
+        specification["sections"][0]["blocks"][0]["header_rows"] = json!(count);
+        create(&f, &specification);
+        let body = read_zip(&f.source)["word/document.xml"].clone();
+        if count == 0 {
+            assert_eq!(body, baseline);
+        }
+        let document = roxmltree::Document::parse(std::str::from_utf8(&body).unwrap()).unwrap();
+        let rows: Vec<_> = document
+            .descendants()
+            .filter(|n| n.has_tag_name((d::W, "tr")))
+            .collect();
+        assert_eq!(rows.len(), 3);
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(
+                row.children()
+                    .filter(|n| n.has_tag_name((d::W, "trPr")))
+                    .flat_map(|n| n.children())
+                    .filter(|n| n.has_tag_name((d::W, "tblHeader")))
+                    .count(),
+                usize::from(i < count)
+            );
+            let text: Vec<_> = row
+                .descendants()
+                .filter(|n| n.has_tag_name((d::W, "t")))
+                .filter_map(|n| n.text())
+                .collect();
+            assert_eq!(
+                text,
+                [["heading one", "unit"], ["heading two", "value"], ["body", "123"]][i]
+            );
+        }
+    }
+    for invalid in [json!(-1), json!(4), json!(1.0), json!(true), json!("1"), Value::Null] {
+        specification["sections"][0]["blocks"][0]["header_rows"] = invalid;
+        fs::write(&input, serde_json::to_vec(&specification).unwrap()).unwrap();
+        assert!(d::create_document(&input, &f.output).is_err());
+        assert_eq!(fs::read(&f.output).unwrap(), b"approved output");
+    }
 }
 
 #[test]
