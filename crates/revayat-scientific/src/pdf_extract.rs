@@ -1,5 +1,6 @@
 //! Atomic native grid and embedded-image extraction reports.
 use crate::pdf_content::{decoded, parse_at};
+use crate::pdf_layout::{Glyph, logical_baseline};
 use crate::{
     pdf,
     pdf_images_advanced::{self as advanced, image_key},
@@ -19,6 +20,29 @@ use std::{
 #[path = "pdf_image_soft_mask.rs"]
 mod soft_mask;
 
+// A table cell owns its glyphs independently of the order in which the PDF
+// painted them. Only repair a demonstrably out-of-order single baseline here;
+// retain the existing concatenation for multiple lines or mixed orientations.
+fn cell_text(glyphs: Vec<Glyph>, language: Option<&str>) -> String {
+    let Some(first) = glyphs.first() else {
+        return String::new();
+    };
+    let along = |g: &Glyph| g.x * first.axis[0] + g.y * first.axis[1];
+    let baseline = |g: &Glyph| -g.axis[1] * g.x + g.axis[0] * g.y;
+    let same_baseline = glyphs.iter().all(|g| {
+        first.axis[0] * g.axis[0] + first.axis[1] * g.axis[1] > 0.98
+            && (baseline(first) - baseline(g)).abs() <= first.size.max(g.size.abs()) * 0.65
+    });
+    if same_baseline
+        && glyphs
+            .windows(2)
+            .any(|pair| along(&pair[0]) - along(&pair[1]) > 1e-6)
+    {
+        return logical_baseline(&glyphs, language);
+    }
+    glyphs.into_iter().map(|g| g.text).collect()
+}
+
 pub fn extract_tables(source: &Path, destination: &Path) -> Result<()> {
     extract_tables_observed(source, destination, |_, _| Ok(()))
 }
@@ -30,6 +54,13 @@ pub fn extract_tables_observed(
     let inputs = pdf::SourceSnapshot::capture(&[source.to_owned()])?;
     observer(pdf::PdfBoundary::SourceCaptured, source)?;
     let doc = inputs.open_pdf(source, false, pdf::AdmissionLimits::default())?;
+    // /Lang is optional evidence for the shared bidi reconstruction, not a new
+    // admission requirement for table extraction.
+    let language = doc
+        .catalog()?
+        .get(b"Lang")
+        .ok()
+        .and_then(|value| crate::pdf_forms::text(value).ok());
     let mut pages = Vec::new();
     for (index, (id, g)) in pdf::page_ids(&doc)?
         .into_iter()
@@ -95,7 +126,7 @@ pub fn extract_tables_observed(
         let mut tables = Vec::new();
         if xs.len() >= 2 && ys.len() >= 2 {
             observer(pdf::PdfBoundary::TableCells, source)?;
-            let mut cells = vec![vec![String::new(); xs.len() - 1]; ys.len() - 1];
+            let mut glyph_cells = vec![vec![Vec::new(); xs.len() - 1]; ys.len() - 1];
             for span in p.glyphs {
                 let [x, y] = project([span.x, span.y]);
                 if let (Some(row), Some(col)) = (
@@ -105,9 +136,17 @@ pub fn extract_tables_observed(
                     if !span.actual && span.text == " " && x + span.advance >= xs[col + 1] {
                         continue;
                     }
-                    cells[row][col].push_str(&span.text);
+                    glyph_cells[row][col].push(span);
                 }
             }
+            let cells: Vec<Vec<String>> = glyph_cells
+                .into_iter()
+                .map(|row| {
+                    row.into_iter()
+                        .map(|glyphs| cell_text(glyphs, language.as_deref()))
+                        .collect()
+                })
+                .collect();
             let corners = [
                 [xs[0], ys[0]],
                 [*xs.last().unwrap(), ys[0]],
