@@ -146,22 +146,38 @@ fn actualtext_before_text_position_keeps_table_cell_value() {
 #[test]
 fn single_tj_keeps_distinct_cell_values() {
     for rotation in [0, 90, 180, 270] {
-        let x = common::Fixture::new();
-        let mut d = common::blank();
-        let page = common::pages(&d)[0];
-        d.get_object_mut(page)
-            .unwrap()
-            .as_dict_mut()
-            .unwrap()
-            .set("Rotate", rotation);
-        d.change_page_content(page,b"30 340 300 100 re S 180 340 m 180 440 l S BT /F1 12 Tf 40 410 Td [(-1) 10 (.2) -12000 (+3)] TJ ET".to_vec()).unwrap();
-        x.save(d);
-        revayat_scientific::pdf_extract::extract_tables(&x.source, &x.output).unwrap();
-        let report: serde_json::Value =
-            serde_json::from_slice(&fs::read(&x.output).unwrap()).unwrap();
-        assert_eq!(
-            report["pages"][0]["tables"][0]["cells"],
-            serde_json::json!([["-1.2", "+3"]])
-        );
+        for border in [
+            "30 340 300 100 re S",
+            "30 340 m 330 340 l 330 440 l 30 440 l h S",
+            "30 340 m 330 340 l 330 440 l 30 440 l s",
+            "30 340 m 330 340 l 330 440 l 30 440 l b",
+            "30 340 m 330 340 l 330 440 l 30 440 l b*",
+            "30 340 300 100 re h S",
+            // Closing the second subpath must not invent a horizontal divider
+            // to the start of the preceding subpath.
+            "30 340 300 100 re S 30 370 m 30 390 l 330 390 m 330 370 l s",
+        ] {
+            let x = common::Fixture::new();
+            let mut d = common::blank();
+            let page = common::pages(&d)[0];
+            d.get_object_mut(page)
+                .unwrap()
+                .as_dict_mut()
+                .unwrap()
+                .set("Rotate", rotation);
+            d.change_page_content(
+                page,
+                format!("{border} 180 340 m 180 440 l S BT /F1 12 Tf 40 410 Td [(-1) 10 (.2) -12000 (+3)] TJ ET").into_bytes(),
+            )
+            .unwrap();
+            x.save(d);
+            revayat_scientific::pdf_extract::extract_tables(&x.source, &x.output).unwrap();
+            let report: serde_json::Value =
+                serde_json::from_slice(&fs::read(&x.output).unwrap()).unwrap();
+            assert_eq!(
+                report["pages"][0]["tables"][0]["cells"],
+                serde_json::json!([["-1.2", "+3"]])
+            );
+        }
     }
 }

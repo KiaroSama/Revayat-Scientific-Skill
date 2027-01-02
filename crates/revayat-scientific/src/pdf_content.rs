@@ -227,6 +227,19 @@ fn positioned(
         actual,
     })
 }
+fn close_subpath(
+    start: Option<[f64; 2]>,
+    current: &mut Option<[f64; 2]>,
+    segments: &mut Vec<([f64; 2], [f64; 2])>,
+) {
+    if let (Some(start), Some(end)) = (start, *current) {
+        if end != start {
+            segments.push((end, start));
+        }
+        *current = Some(start);
+    }
+}
+
 fn parse_stream(
     doc: &Document,
     data: &[u8],
@@ -251,6 +264,8 @@ fn parse_stream(
     let initial_depth = out.actual_depth;
     let mut path = Vec::new();
     let mut segments = Vec::new();
+    let mut subpath_start = None;
+    let mut current = None;
     for op in content.operations {
         let a = &op.operands;
         match op.operator.as_str() {
@@ -445,20 +460,26 @@ fn parse_stream(
             }
             "m" => {
                 ensure!(a.len() == 2, "invalid path move");
-                path.push(point(state.ctm, number(&a[0])?, number(&a[1])?));
+                let p = point(state.ctm, number(&a[0])?, number(&a[1])?);
+                subpath_start = Some(p);
+                current = Some(p);
+                path.push(p);
             }
             "l" => {
                 ensure!(a.len() == 2, "invalid path line");
                 let p = point(state.ctm, number(&a[0])?, number(&a[1])?);
-                if let Some(old) = path.last() {
-                    segments.push((*old, p));
+                if let Some(old) = current {
+                    segments.push((old, p));
                 }
+                current = Some(p);
                 path.push(p);
             }
             "c" | "v" | "y" => {
                 ensure!(a.len() % 2 == 0, "invalid curve");
                 for xy in a.as_chunks::<2>().0 {
-                    path.push(point(state.ctm, number(&xy[0])?, number(&xy[1])?));
+                    let p = point(state.ctm, number(&xy[0])?, number(&xy[1])?);
+                    path.push(p);
+                    current = Some(p);
                 }
             }
             "re" => {
@@ -477,8 +498,16 @@ fn parse_stream(
                     segments.push((p[i], p[(i + 1) % 4]));
                 }
                 path.extend(p);
+                subpath_start = Some(p[0]);
+                current = Some(p[0]);
+            }
+            "h" => {
+                close_subpath(subpath_start, &mut current, &mut segments);
             }
             "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" => {
+                if matches!(op.operator.as_str(), "s" | "b" | "b*") {
+                    close_subpath(subpath_start, &mut current, &mut segments);
+                }
                 if !path.is_empty() {
                     let r = bounds(&path);
                     let t = display(IDENTITY, g);
@@ -498,10 +527,14 @@ fn parse_stream(
                     );
                     path.clear();
                 }
+                subpath_start = None;
+                current = None;
             }
             "n" => {
                 path.clear();
                 segments.clear();
+                subpath_start = None;
+                current = None;
             }
             "Do" => {
                 let name = a.first().context("missing XObject name")?.as_name()?;
