@@ -577,11 +577,19 @@ fn create_with_budget(
                     budget.append(&mut body, &paragraph_xml(block, lang, rtl)?, body_overhead)?
                 }
                 Some("table") => {
-                    let table = object(block, &["type", "rows"], &["language", "rtl"])?;
+                    let table = object(block, &["type", "rows"], &["language", "rtl", "header_rows"])?;
                     let rows = table["rows"]
                         .as_array()
                         .filter(|a| !a.is_empty() && a.len() <= 1000)
                         .context("table must have 1..1000 rectangular rows")?;
+                    let header_rows = match table.get("header_rows") {
+                        None => 0,
+                        Some(value) => value
+                            .as_u64()
+                            .filter(|&count| count <= rows.len() as u64)
+                            .context("header_rows must be an integer from 0 to the row count")?
+                            as usize,
+                    };
                     let columns = rows[0]
                         .as_array()
                         .filter(|a| !a.is_empty() && a.len() <= 100)
@@ -599,12 +607,19 @@ fn create_with_budget(
                         )?;
                     }
                     budget.append(&mut body, "</w:tblGrid>", body_overhead)?;
-                    for row in rows {
+                    for (index, row) in rows.iter().enumerate() {
                         let row = row
                             .as_array()
                             .filter(|a| a.len() == columns)
                             .context("table rows must be rectangular")?;
                         budget.append(&mut body, "<w:tr>", body_overhead)?;
+                        if index < header_rows {
+                            budget.append(
+                                &mut body,
+                                "<w:trPr><w:tblHeader/></w:trPr>",
+                                body_overhead,
+                            )?;
+                        }
                         for value in row {
                             budget.append(&mut body, &format!("<w:tc><w:tcPr><w:tcW w:w=\"{cell_width}\" w:type=\"dxa\"/></w:tcPr>"), body_overhead)?;
                             budget.append(

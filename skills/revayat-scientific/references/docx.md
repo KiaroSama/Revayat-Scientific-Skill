@@ -114,7 +114,7 @@ Example:
         {"text": "نمونهٔ علمی", "bold": true, "font": "Vazirmatn", "size_pt": 12},
         {"text": " DOI: 10.1234/example", "language": "en-US", "rtl": false}
       ]},
-      {"type": "table", "rows": [["کمیت", "مقدار"], ["دما", {
+      {"type": "table", "header_rows": 1, "rows": [["کمیت", "مقدار"], ["دما", {
         "text": "23.5 °C", "language": "en-US", "rtl": false
       }]]},
       {"type": "image", "path": "figures/plot.png", "width_mm": 80}
@@ -133,7 +133,10 @@ bold, italic, font, size_pt, language and rtl. Paragraphs also support a built-i
 Word paragraph style name, such as `Heading 1`, `Title`, `Quote` or `List Bullet`.
 Style definitions and their numbering/theme dependencies are retained; unknown
 styles and character/table styles used as paragraph styles are rejected.
-Tables require rectangular rows of strings or paragraph objects.
+Tables require rectangular rows of strings or paragraph objects. Optional
+`header_rows` is an integer from zero to the number of rows; the initial
+contiguous rows repeat as native table headings across automatic page breaks.
+Omit it or use zero when the table has no repeating headings.
 Paragraph/table language and direction can override the document defaults.
 Headers/footers accept strings or paragraph objects and are independent per section.
 
